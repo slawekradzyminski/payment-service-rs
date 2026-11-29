@@ -1,0 +1,53 @@
+[package]
+name = "payment-service-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Rust port of payment-service: simulated card payments, 3-D Secure, signed result notifications and card refunds"
+repository = "https://github.com/slawekradzyminski/payment-service-rs"
+publish = false
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+# arbitrary_precision keeps decimal amounts exactly as written ("42.50", never 42.5).
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+rust_decimal = { version = "1", features = ["serde-with-arbitrary-precision"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "rust_decimal", "macros"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+crc32fast = "1"
+rand = "0.9"
+fe2o3-amqp = "0.18"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "registry"] }
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "rt-tokio"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
+form_urlencoded = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+base64 = "0.22"
+futures-util = "0.3"
+# PEM keys sign the test tokens.
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

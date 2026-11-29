@@ -1,0 +1,71 @@
+//! Signs result notifications: `X-Payment-Signature: t=<epochSeconds>,v1=<hex>` where
+//! `hex = HMAC-SHA256(PAYMENT_WEBHOOK_SECRET, t + "." + rawBody)`. The backend rejects timestamps
+//! more than five minutes away, so every delivery attempt is signed afresh.
+
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+
+#[derive(Clone)]
+pub struct Signature {
+    secret: Vec<u8>,
+}
+
+impl std::fmt::Debug for Signature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Signature(***)")
+    }
+}
+
+impl Signature {
+    #[must_use]
+    pub fn new(webhook_secret: &str) -> Self {
+        Self {
+            secret: webhook_secret.as_bytes().to_vec(),
+        }
+    }
+
+    /// The header value for `raw_body`, timestamped `epoch_seconds`.
+    #[must_use]
+    pub fn header(&self, epoch_seconds: i64, raw_body: &str) -> String {
+        format!(
+            "t={epoch_seconds},v1={}",
+            self.hmac_hex(&format!("{epoch_seconds}.{raw_body}"))
+        )
+    }
+
+    /// Hex HMAC-SHA256 of `data` with the webhook secret (request fingerprints use it too).
+    ///
+    /// # Panics
+    /// Never: HMAC accepts keys of any length.
+    #[must_use]
+    pub fn hmac_hex(&self, data: &str) -> String {
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC takes any key length");
+        mac.update(data.as_bytes());
+        hex::encode(mac.finalize().into_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_an_independently_computed_vector() {
+        // printf '%s' '1700000000.{"a":1}' | openssl dgst -sha256 -hmac 'test-webhook-secret'
+        assert_eq!(
+            Signature::new("test-webhook-secret").header(1_700_000_000, r#"{"a":1}"#),
+            "t=1700000000,v1=c18e333538ce0ac3cd5677cc3fa0c44ce473c3e17a3861255ca2f1e96ac6b27e"
+        );
+    }
+
+    #[test]
+    fn the_timestamp_and_every_body_byte_are_covered() {
+        let signature = Signature::new("s");
+        let base = signature.header(1, r#"{"a":1}"#);
+        assert!(signature.header(2, r#"{"a":1}"#).starts_with("t=2,v1="));
+        assert_ne!(signature.header(2, r#"{"a":1}"#)[4..], base[4..]);
+        assert_ne!(signature.header(1, r#"{"a":2}"#), base);
+        assert_ne!(Signature::new("t").header(1, r#"{"a":1}"#), base);
+    }
+}

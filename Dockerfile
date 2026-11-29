@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1
+# Keep the Rust version in step with rust-toolchain.toml, and the Debian
+# release (trixie = 13) in step with the distroless runtime image below.
+#   docker build -t payment-service-rs:local .
+FROM rust:1.100-trixie AS build
+WORKDIR /app
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+COPY migrations ./migrations
+COPY openapi ./openapi
+RUN cargo build --release --locked
+
+# Distroless has no shell: the healthcheck is the binary itself
+# (`payment-service-rs health` probes /actuator/health on the local port).
+FROM gcr.io/distroless/cc-debian13:nonroot
+COPY --from=build /app/target/release/payment-service-rs /app/payment-service-rs
+EXPOSE 4004
+HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=6 \
+  CMD ["/app/payment-service-rs", "health"]
+ENTRYPOINT ["/app/payment-service-rs"]
