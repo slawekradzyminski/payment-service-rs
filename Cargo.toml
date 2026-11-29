@@ -1,6 +1,6 @@
 [package]
 name = "payment-service-rs"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Rust port of payment-service: simulated card payments, 3-D Secure, signed result notifications and card refunds"
