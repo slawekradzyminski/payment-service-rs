@@ -1,35 +1,96 @@
-# Porting payment-service (Java 1.4.1) to Rust
+# Porting payment-service to Rust
 
-Status: work in progress (session stopped at a usage limit, 2026-11-29).
+The Rust service replaces `slawekradzyminski/payment-service:1.4.1` (tag `v1.4.1`, the same tree
+as `origin/master` bc9b841 on 2026-11-29) without changing what the backend, the gateway, the
+broker or the database see. This file maps the Java service to the Rust modules, lists the
+deliberate differences and records how parity was verified.
 
-Source: `payment-service` `origin/master` = tag `v1.4.1` (commit bc9b841), the image the stack runs.
+## What the service is
 
-## Done
-- Every endpoint, status code, error body (ErrorDto, field maps, Spring Boot error body for
-  404/405/415), Jackson coercions, security headers, X-Request-Id/traceparent handling.
-- Same Flyway migrations, byte for byte, with a Flyway-compatible migrator that writes
-  `flyway_schema_history` with Flyway's checksums (verified equal to the Java service's), so the
-  Java and Rust services can replace each other on one database.
-- Money as `rust_decimal`, HALF_UP to cents; amounts serialized with scale (`42.50`).
-- Outbox + dispatcher (backoff, voids, metrics), settlement, 3-D Secure expiry, event feed
-  poller, card refunds, OpenTelemetry tracing (off by default), ECS logs.
-- Broker transport over **AMQP 1.0** to Artemis's default 61616 acceptor (it accepts
-  CORE,AMQP,STOMP,...). Spike verified: `modified{delivery-failed}` gives the same 1/2/4/8 s
-  redelivery and DLQ as the Java JMS rollback. No stack change needed.
-- `scripts/container-smoke.sh` (the Java native-smoke contract, ported) passes against the Rust
-  image, with and without tracing (Rust: ~4 MiB RSS vs ~96 MiB Java).
-- 78 unit tests + 91 flow tests (real PostgreSQL container, in-process fake backend).
+Simulated card payments for the Awesome Testing stack: a fake provider with deterministic test
+cards, 3-D Secure, asynchronous settlement, signed result notifications to the backend and card
+refunds from the backend's commerce events. Port 4004. The backend never calls it.
 
-## Deliberate differences (so far)
-- Distroless image has no bash: the Compose `bash /dev/tcp` healthcheck must become
-  `["CMD", "/app/payment-service-rs", "health"]` when the stack pins this image.
-- Arguments (`-Xmx64m`) are ignored.
-- Prometheus: no JVM/Tomcat/executor metrics; HTTP server/client timers, hikaricp_* gauges,
-  outbox and process metrics kept with Micrometer names.
-- Log `logger` names are Rust module paths; JSON key set as Spring's ECS.
-- OpenAPI document is the Java one, captured and served with the request's server URL.
+## Map
 
-## Not done yet
-- `scripts/parity-check.sh` side-by-side diff (parity/compose.yml and stub exist).
-- Broker end-to-end against a real Artemis in a disposable stack; e2e suites
-  (payments, checkout, fulfilment) against a disposable stack with the Rust image.
+| Java | Rust | Notes |
+| --- | --- | --- |
+| `application*.yml`, profiles | `config.rs` | Same env vars and defaults; the `docker` profile still requires `PAYMENT_SERVICE_TOKEN`/`PAYMENT_WEBHOOK_SECRET`; `SPRING_DATASOURCE_URL` is parsed as a JDBC URL (`currentSchema`); Spring duration formats (`PT10S`, `10s`) |
+| `PaymentController`, `AdminPaymentController` | `http.rs`, `request.rs` | Routes, binding and validation messages, Jackson coercions (`lenient.rs`) |
+| `GlobalExceptionHandlerController`, `ErrorResponses` | `error.rs`, `http.rs` | `{"message"}`, field maps, Spring Boot's `{timestamp,status,error,path}` for 404/405/415/500 |
+| `WebSecurityConfig`, `JwtTokenFilter`, `JwtTokenValidator`, `BackendKeyLocator` | `http.rs` (pipeline), `jwt.rs` | RS256 only, JWKS cache by `kid`, one throttled refetch, roles from `auth` |
+| `CorrelationFilter`, `CorrelationInterceptor`, `Correlation` | `correlation.rs`, `http.rs`, `backend.rs` | MDC replaced by a Tokio task-local |
+| `Spans`, `SwitchableSampler`, `TracingConfig` | `telemetry.rs` | OpenTelemetry SDK + OTLP HTTP; same span names, kinds and parents |
+| `PaymentService`, `OrderPaymentLocks` | `payments.rs`, `db.rs` | Same check order; row lock `order_payment_locks`; no pooled connection held during backend calls |
+| `PaymentStateMachine` | `state_machine.rs` | |
+| `CardChecks`, `FakeCardProvider` | `card.rs` | |
+| `PaymentResultOutbox`, `PaymentResultDispatcher`, `PaymentSignature`, `PaymentOutboxMetrics` | `outbox.rs`, `signature.rs`, `metrics.rs` | Worker task with coalesced triggers; backoff 30 s doubling to 30 min, 10 attempts |
+| `SettlementJob` | `settlement.rs` | |
+| `RefundService`, `CardRefundRequestedHandler`, `EventFeedPoller` | `refunds.rs`, `events.rs` | Poison/transient classification as in `isPoisonEvent` |
+| `EventBrokerConfig`, `EventBrokerListener` | `broker.rs` | AMQP 1.0 instead of the Artemis core protocol (below) |
+| `RestBackendClient`, `BackendErrorMapper` | `backend.rs` | 2 s connect / 10 s read timeout, no redirects, HTTP/1.1 |
+| `ClockConfig` | `clock.rs` | Microsecond clock, Jackson's `LocalDateTime` format |
+| Flyway | `migrate.rs` | The same four files in `migrations/`, unchanged |
+| SpringDoc | `openapi/` | The Java service's generated document, served as is |
+| Actuator | `http.rs` | `health` (+ `liveness`/`readiness`), `prometheus`, `/actuator` links |
+| `scripts/native-smoke.sh` | `scripts/container-smoke.sh` | Same checks, ported unchanged apart from names and port |
+
+## Key decisions
+
+- **Money.** `rust_decimal::Decimal` everywhere, rounded half-up to cents (`BigDecimal.setScale(2,
+  HALF_UP)`), serialized as JSON numbers with their scale (`42.50`) via serde_json's
+  `arbitrary_precision`. PostgreSQL sends a zero `numeric(12,2)` as `0`, so every amount read
+  from the database is rescaled to two decimals.
+- **Schema and Flyway.** `sqlx::migrate!` keeps its own `_sqlx_migrations` table, so it would
+  try to recreate the tables on a database the Java service migrated. `migrate.rs` keeps
+  Flyway's `flyway_schema_history` with Flyway's CRC-32 checksums (a unit test pins them to the
+  values Java wrote), the `SCHEMA` creation row, one transaction per migration, validation of
+  changed and failed migrations, and ignores newer versions. Either service can take over the
+  other's database.
+- **Broker.** The Java service uses the Artemis core (JMS) client, which has no Rust
+  implementation. Artemis's default acceptor on 61616 (made by `artemis create`, as in every
+  stack) also speaks AMQP 1.0, so the Rust service attaches an AMQP receiver (`fe2o3-amqp`) to
+  the same queue by its fully qualified name, with the same `SPRING_ARTEMIS_BROKER_URL`/`_USER`/
+  `_PASSWORD`. Success settles `accepted`; failure settles `modified{delivery-failed}`, which
+  Artemis treats like a rolled-back JMS session: redelivery after 1, 2, 4 and 8 s, then
+  `DLQ.<queue>`. The relay's `traceparent` property parents the `process <type>` span. Not
+  verified: the production broker's `broker.xml` (assumed to have the default acceptor).
+- **Correlation ids** live in a Tokio task-local scope instead of a thread-local MDC, so a scope
+  can never leak onto another task.
+
+## Deliberate differences
+
+| Difference | Why | Effect on the stack |
+| --- | --- | --- |
+| Distroless image without a shell; healthcheck is `/app/payment-service-rs health` (also the image's `HEALTHCHECK`) | The task asked for `gcr.io/distroless/cc-debian13:nonroot` | **The Compose healthchecks (`bash` + `/dev/tcp`) must change** to `["CMD", "/app/payment-service-rs", "health"]` when the stack pins this image |
+| Command-line arguments are ignored | `command: ["-Xmx64m"]` in the server Compose file is a JVM flag | None |
+| Prometheus: no `jvm_*`, `tomcat_*`, `executor_*`, `spring_data_*`, `jdbc_*`, `logback_*`, `disk_*`, `application_*` metrics | No JVM | JVM panels of the shared Spring dashboards stay empty for this job. Kept with Micrometer names: `http_server_requests_seconds`, `http_client_requests_seconds`, `hikaricp_connections{,_active,_idle,_max,_min}`, `payment_outbox_pending`, `payment_outbox_failed_total`, `process_start_time_seconds`, `process_uptime_seconds` |
+| Logs: `log.logger` is the Rust module path (`payment_service_rs::payments`), thread names are Tokio's; Spring's start-up lines are gone | A Rust port | None known (no log pipeline parses them); the ECS shape, the messages that scripts grep and the correlation fields are the same |
+| A blank card number answers `Card number is required` | Java reports `@NotBlank` and `@Pattern` in hash order, so it answers either message (both observed) | None |
+| Health checks only the database (no `diskSpace` indicator) | Not meaningful for this service | None (details are hidden anyway) |
+| The disk-free and ready-time metrics, `Vary` headers of Spring MVC are not sent | Framework internals | None |
+| The migrator takes its own advisory lock, not Flyway's | Flyway's lock id is an implementation detail | Do not start a Java and a Rust instance against an empty schema at the same instant |
+| Memory: about 4 MiB RSS against about 96 MiB for the native Java image | | The 160 MiB limit is generous |
+
+## Verification
+
+All run locally on 2026-11-29 with the toolchain from `rust-toolchain.toml` (1.100.1).
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings` | clean (`clippy::pedantic`) |
+| `cargo test --locked` | 78 unit + 91 flow tests pass (flow tests: real PostgreSQL 16 container, in-process fake backend with the backend's result rules, mutable clock) |
+| `scripts/container-smoke.sh payment-service-rs:local` (the Java native smoke test, ported) | passes, also with `SMOKE_TRACING=1` (spans exported over OTLP); the same script passes against the Java 1.4.1 image |
+| `scripts/parity-check.sh`: Java 1.4.1 and Rust side by side (Compose project `payment-rs-check`, ports 17004/17005/17432), 115 comparisons of status, headers, bodies and database rows | **114 identical**; the one difference is the blank-card-number message above. Identical database: schema columns and indexes, Flyway history (checksums included), payments, outbox payloads (signed bytes), refunds, processed events, cursor and idempotency fingerprints |
+| Disposable lightweight stack + broker overlay with the Rust payment image (Compose project `payment-rs-e2e`, gateway on 17081), full `awesome-localstack-e2e-tests` suite (4 workers) | **827 passed** in 4.6 min (payments, orders, reservations, fulfilment, refunds, journeys and the rest) |
+| Broker on that stack | 130 card refunds consumed from the queue (feed cursor stayed at 0); a poison message was delivered 5 times and landed in `DLQ.awesome.commerce.events.payment-service`; with Artemis stopped health stayed UP, the consumer reconnected every 5 s and a refund published after the restart was booked under the relay's trace id; no `Session is closed` |
+
+Parity found and fixed in the port: zero amounts read back as `0`, 405 `Allow` listing `HEAD`,
+the security filter's `application/json;charset=UTF-8`, the empty 404 for hidden health
+components, and the first value of a repeated query parameter.
+
+## Not done
+
+- No GitHub repository, push or image publish; the stack's pins and healthchecks are unchanged.
+- CI (`.github/workflows/ci.yml`) has not run on GitHub yet; it runs the same checks as above
+  except the parity check and the e2e suite.

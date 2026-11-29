@@ -25,7 +25,7 @@ cargo test --locked
   misses lints that fail CI. Check with `cargo clippy --version`
   (`PATH=/opt/homebrew/opt/rustup/bin:$PATH` on a Mac with both installed).
 - `cargo test` starts a disposable PostgreSQL container for the integration tests
-  (`tests/common/mod.rs`); Docker must be running. Set `TEST_DATABASE_URL` to use an existing
+  (`tests/flows/support/mod.rs`); Docker must be running. Set `TEST_DATABASE_URL` to use an existing
   database instead.
 - Never silence a clippy lint with `#[allow(...)]` without a comment saying why.
 - When the Dockerfile, runtime configuration or anything on the wire changes, also build the
