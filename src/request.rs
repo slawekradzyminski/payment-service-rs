@@ -249,18 +249,17 @@ pub struct AdminQuery {
 }
 
 /// `status` (exact enum name), `page` (default 0, negative clamped to 0) and `size` (default
-/// 20, clamped to 1-100). Repeated parameters are joined with commas, as Spring converts them.
+/// 20, clamped to 1-100). A repeated parameter binds its first value.
 ///
 /// # Errors
 /// 400 "Invalid value for {name}".
 pub fn admin_query(pairs: &[(String, String)]) -> Result<AdminQuery, ApiError> {
+    // A repeated parameter binds its first value, as Spring converts String[] to a scalar.
     let value = |name: &str| -> Option<String> {
-        let values: Vec<&str> = pairs
+        pairs
             .iter()
-            .filter(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-            .collect();
-        (!values.is_empty()).then(|| values.join(","))
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
     };
     let status = match value("status").map(|s| s.trim().to_owned()) {
         None => None,
@@ -456,9 +455,6 @@ mod tests {
             q(&[("page", "99999999999")]).unwrap_err(),
             invalid_value("page")
         );
-        assert_eq!(
-            q(&[("page", "1"), ("page", "2")]).unwrap_err(),
-            invalid_value("page")
-        );
+        assert_eq!(q(&[("page", "1"), ("page", "2")]).unwrap().page, 1);
     }
 }

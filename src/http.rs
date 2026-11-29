@@ -114,11 +114,11 @@ async fn pipeline(State(app): State<Arc<App>>, mut request: Request, next: Next)
             None => None,
             Some(token) => match app.tokens.authenticate(&token).await {
                 Ok(principal) => Some(principal),
-                Err(error) => return error.into_response(),
+                Err(error) => return filter_error(error),
             },
         };
         if caller.is_none() && !is_public(&path) {
-            return ApiError::new(StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+            return filter_error(ApiError::new(StatusCode::UNAUTHORIZED, "Unauthorized"));
         }
         request.extensions_mut().insert(Caller(caller));
         next.run(request).await
@@ -166,6 +166,16 @@ async fn pipeline(State(app): State<Arc<App>>, mut request: Request, next: Next)
             span.error(&status);
         }
     }
+    response
+}
+
+/// An answer of the security filter chain, which Spring writes outside MVC with a charset.
+fn filter_error(error: ApiError) -> Response {
+    let mut response = error.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json;charset=UTF-8"),
+    );
     response
 }
 
@@ -353,8 +363,16 @@ async fn health_group(
     Path(path): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if !app.expose_health || !matches!(path.as_str(), "liveness" | "readiness") {
+    if !app.expose_health {
         return ApiError::Spring(StatusCode::NOT_FOUND).into_response();
+    }
+    if !matches!(path.as_str(), "liveness" | "readiness") {
+        // Components are hidden (show-components never): Spring answers an empty 404.
+        return (
+            StatusCode::NOT_FOUND,
+            Extension(Route("/actuator/health/{*path}".to_owned())),
+        )
+            .into_response();
     }
     actuator_response(StatusCode::OK, &headers, &json!({"status": "UP"}))
 }
