@@ -425,8 +425,19 @@ pub async fn all(
         page_number: page,
         page_size: size,
         total_elements: total,
-        total_pages: (total + size - 1) / size,
+        total_pages: total_pages(total, size),
     })
+}
+
+/// Pages of `size` needed for `total` rows (Spring Data's `getTotalPages`). Signed `div_ceil` is
+/// not stable, so the (never negative) counts go through `u64`.
+fn total_pages(total: i64, size: i64) -> i64 {
+    match (u64::try_from(total), u64::try_from(size)) {
+        (Ok(total), Ok(size)) if size > 0 => {
+            i64::try_from(total.div_ceil(size)).unwrap_or(i64::MAX)
+        }
+        _ => 0,
+    }
 }
 
 /// Another user's payment is 404 "Payment not found", like a missing one; admins see every payment.
@@ -447,6 +458,16 @@ async fn load_visible(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn total_pages_round_up() {
+        assert_eq!(total_pages(0, 20), 0);
+        assert_eq!(total_pages(1, 20), 1);
+        assert_eq!(total_pages(20, 20), 1);
+        assert_eq!(total_pages(21, 20), 2);
+        assert_eq!(total_pages(i64::MAX, 1), i64::MAX);
+        assert_eq!(total_pages(5, 0), 0);
+    }
 
     #[test]
     fn idempotency_keys_are_8_to_64_url_safe_characters() {
