@@ -1,0 +1,36 @@
+# cargo-deny: `cargo deny check` locally, and in CI.
+
+[graph]
+all-features = false
+
+[advisories]
+# Defaults: vulnerabilities fail, unmaintained crates warn.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no successor release; sqlx 0.9 depends on it, and the timestamp formats match the Java service. Replacing it (jiff or time) is a separate change." },
+]
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[licenses.private]
+# This crate is `publish = false` and carries no licence field.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -39,3 +39,13 @@ jobs:
         run: ./scripts/container-smoke.sh payment-service-rs:ci
       - name: Verify the container contract with tracing on
         run: SMOKE_TRACING=1 ./scripts/container-smoke.sh payment-service-rs:ci
+
+  deny:
+    # Advisories, licences, duplicate and banned crates, and sources (deny.toml).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@v2.1.5
+        with:
+          command: check
