@@ -2,7 +2,7 @@
 //! `hex = HMAC-SHA256(PAYMENT_WEBHOOK_SECRET, t + "." + rawBody)`. The backend rejects timestamps
 //! more than five minutes away, so every delivery attempt is signed afresh.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 #[derive(Clone)]

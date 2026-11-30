@@ -375,7 +375,7 @@ pub fn sign_with_other_key(kid: &str, claims: &Value) -> String {
 
 /// An HS256 token signed with the public modulus as the secret (key confusion).
 pub fn hmac_token() -> String {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let header = URL_SAFE_NO_PAD.encode(json!({"alg": "HS256", "kid": KID}).to_string());
     let payload = URL_SAFE_NO_PAD.encode(json!({"sub": "admin", "auth": [{"authority": "ROLE_ADMIN"}], "exp": Utc::now().timestamp() + 600}).to_string());
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(MODULUS.trim().as_bytes()).unwrap();
