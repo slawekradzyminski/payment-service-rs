@@ -397,6 +397,14 @@ pub async fn insert_outbox(
 }
 
 /// Undelivered results whose next attempt is due, oldest first.
+///
+/// No `FOR UPDATE SKIP LOCKED`: the rows are read outside any transaction that lasts through
+/// the delivery, so row locks would be released before the send and claim nothing. One delivery
+/// run at a time per instance is guaranteed by the dispatcher's mutex, the service runs as a
+/// single instance per stack, and a result delivered twice is harmless (the backend
+/// deduplicates by `requestId`, as the duplicate-notification card shows). Several instances
+/// would need a claim with a lease (`UPDATE ... SET next_attempt_at = now + lease ... RETURNING`)
+/// rather than a lock.
 pub async fn due_outbox(
     conn: &mut PgConnection,
     now: NaiveDateTime,

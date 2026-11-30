@@ -85,7 +85,7 @@ All run locally on 2026-11-29 with the toolchain from `rust-toolchain.toml` (1.1
 | Check | Result |
 | --- | --- |
 | `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings` | clean (`clippy::pedantic`) |
-| `cargo test --locked` | 78 unit + 91 flow tests pass (flow tests: real PostgreSQL 16 container, in-process fake backend with the backend's result rules, mutable clock) |
+| `cargo test --locked` | 87 unit + 94 flow tests pass (flow tests: real PostgreSQL 16 container, in-process fake backend with the backend's result rules, mutable clock) |
 | `scripts/container-smoke.sh payment-service-rs:local` (the Java native smoke test, ported) | passes, also with `SMOKE_TRACING=1` (spans exported over OTLP); the same script passes against the Java 1.4.1 image |
 | `scripts/parity-check.sh`: Java 1.4.1 and Rust side by side (Compose project `payment-rs-check`, ports 17004/17005/17432), 115 comparisons of status, headers, bodies and database rows | **114 identical**; the one difference is the blank-card-number message above. Identical database: schema columns and indexes, Flyway history (checksums included), payments, outbox payloads (signed bytes), refunds, processed events, cursor and idempotency fingerprints |
 | Disposable lightweight stack + broker overlay with the Rust payment image (Compose project `payment-rs-e2e`, gateway on 17081), full `awesome-localstack-e2e-tests` suite (4 workers) | **827 passed** in 4.6 min (payments, orders, reservations, fulfilment, refunds, journeys and the rest) |
