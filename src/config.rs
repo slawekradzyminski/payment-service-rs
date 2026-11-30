@@ -13,7 +13,11 @@ pub enum Transport {
     Broker,
 }
 
-#[derive(Debug, Clone)]
+/// `Debug` of the config structs prints `***` for every secret (passwords, service token,
+/// webhook secret), so a logged or panicking config never leaks them.
+const REDACTED: &str = "***";
+
+#[derive(Clone)]
 pub struct DbConfig {
     pub host: String,
     pub port: u16,
@@ -26,7 +30,22 @@ pub struct DbConfig {
     pub min_connections: u32,
 }
 
-#[derive(Debug, Clone)]
+impl std::fmt::Debug for DbConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DbConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("schema", &self.schema)
+            .field("username", &self.username)
+            .field("password", &REDACTED)
+            .field("max_connections", &self.max_connections)
+            .field("min_connections", &self.min_connections)
+            .finish()
+    }
+}
+
+#[derive(Clone)]
 pub struct BrokerConfig {
     pub host: String,
     pub port: u16,
@@ -37,7 +56,20 @@ pub struct BrokerConfig {
     pub concurrency: usize,
 }
 
-#[derive(Debug, Clone)]
+impl std::fmt::Debug for BrokerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrokerConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &REDACTED)
+            .field("address", &self.address)
+            .field("concurrency", &self.concurrency)
+            .finish()
+    }
+}
+
+#[derive(Clone)]
 #[allow(clippy::struct_excessive_bools)] // one flag per independent runtime switch, as in application.yml
 pub struct Config {
     pub port: u16,
@@ -64,6 +96,43 @@ pub struct Config {
     pub tracing_enabled: bool,
     pub otlp_endpoint: String,
     pub sampling_probability: f64,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("port", &self.port)
+            .field("db", &self.db)
+            .field("backend_base_url", &self.backend_base_url)
+            .field("backend_connect_timeout", &self.backend_connect_timeout)
+            .field("backend_read_timeout", &self.backend_read_timeout)
+            .field("service_token", &REDACTED)
+            .field("webhook_secret", &REDACTED)
+            .field("settlement_delay", &self.settlement_delay)
+            .field("three_ds_timeout", &self.three_ds_timeout)
+            .field("settlement_enabled", &self.settlement_enabled)
+            .field("settlement_interval", &self.settlement_interval)
+            .field(
+                "notifications_retry_enabled",
+                &self.notifications_retry_enabled,
+            )
+            .field(
+                "notifications_retry_interval",
+                &self.notifications_retry_interval,
+            )
+            .field("events_enabled", &self.events_enabled)
+            .field("transport", &self.transport)
+            .field("poll_interval", &self.poll_interval)
+            .field("broker", &self.broker)
+            .field("jwks_refresh_interval", &self.jwks_refresh_interval)
+            .field("expose_health", &self.expose_health)
+            .field("expose_prometheus", &self.expose_prometheus)
+            .field("ecs_logs", &self.ecs_logs)
+            .field("tracing_enabled", &self.tracing_enabled)
+            .field("otlp_endpoint", &self.otlp_endpoint)
+            .field("sampling_probability", &self.sampling_probability)
+            .finish()
+    }
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -412,6 +481,29 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn debug_output_redacts_every_secret() {
+        let config = Config::from_map(&env(&[
+            ("SPRING_DATASOURCE_PASSWORD", "db-secret-1"),
+            ("SPRING_ARTEMIS_PASSWORD", "broker-secret-2"),
+            ("PAYMENT_SERVICE_TOKEN", "service-secret-3"),
+            ("PAYMENT_WEBHOOK_SECRET", "webhook-secret-4"),
+        ]))
+        .unwrap();
+        let debug = format!("{config:?}");
+        for secret in [
+            "db-secret-1",
+            "broker-secret-2",
+            "service-secret-3",
+            "webhook-secret-4",
+        ] {
+            assert!(!debug.contains(secret), "{secret} leaked: {debug}");
+        }
+        assert!(debug.contains("password: \"***\""), "{debug}");
+        assert!(debug.contains("webhook_secret: \"***\""), "{debug}");
+        assert!(debug.contains("backend_base_url"), "{debug}");
     }
 
     #[test]
