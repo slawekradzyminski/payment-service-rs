@@ -4,7 +4,7 @@
 //! cannot flood the backend. Concurrent requests with a kid not cached yet wait for the one
 //! refetch, and a refetch swaps the whole cache at once. Only RS256 is accepted, which also
 //! rules out HMAC key-confusion tokens. Roles come from the `auth` claim
-//! (`[{"authority": "ROLE_..."}]`, plain strings accepted too).
+//! (`[{"authority": "ROLE_..."}]`, plain strings accepted too). Every token must carry `exp`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -78,7 +78,7 @@ impl TokenValidator {
         }
     }
 
-    /// Verifies signature, expiry and not-before, and builds the principal.
+    /// Verifies signature, expiry (`exp` is required) and not-before, and builds the principal.
     ///
     /// # Errors
     /// 401 "Invalid or expired token" for any invalid token; 503 when the keys are needed and
@@ -105,7 +105,10 @@ impl TokenValidator {
         validation.leeway = 0;
         validation.validate_nbf = true;
         validation.validate_aud = false;
-        validation.required_spec_claims.clear();
+        // Both backends (Java and Rust) always issue `exp`; a token without one would never
+        // expire, so it is refused (jjwt in the Java service accepted it).
+        validation.required_spec_claims = std::iter::once("exp".to_owned()).collect();
+        validation.validate_exp = true;
         let claims = jsonwebtoken::decode::<Value>(token, &key, &validation)
             .map_err(|_| Rejection::Invalid)?
             .claims;

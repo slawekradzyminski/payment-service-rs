@@ -26,6 +26,8 @@ ALLOWED = {
     "blank card number": "both @NotBlank and @Pattern fail on card.number; Hibernate Validator reports "
                          "them in hash order, so Java answers either message (seen both); Rust always "
                          "answers 'Card number is required'",
+    "token without exp": "jjwt accepts a token without exp (200); the Rust service requires exp and "
+                         "answers 401, since both backends always issue it",
 }
 
 failures = []

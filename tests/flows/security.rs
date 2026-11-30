@@ -17,12 +17,12 @@ async fn a_backend_token_authenticates_with_its_roles() {
     let strings = sign(
         include_str!("support/test-key.pem"),
         KID,
-        &json!({"sub": "admin", "auth": ["ROLE_ADMIN", "NOT_A_ROLE"]}),
+        &json!({"sub": "admin", "auth": ["ROLE_ADMIN", "NOT_A_ROLE"], "exp": Utc::now().timestamp() + 60}),
     );
     assert_eq!(
         admin_list(&t, &strings).await.status,
         200,
-        "plain string roles, no exp"
+        "plain string roles"
     );
 }
 
@@ -57,17 +57,31 @@ async fn missing_and_invalid_tokens_are_401() {
         sign(
             key,
             KID,
-            &json!({"sub": "admin", "auth": ["ROLE_ADMIN"], "nbf": now + 600}),
+            &json!({"sub": "admin", "auth": ["ROLE_ADMIN"], "exp": now + 60, "nbf": now + 600}),
         ),
-        sign(key, KID, &json!({"auth": ["ROLE_ADMIN"]})),
-        sign(key, KID, &json!({"sub": " ", "auth": ["ROLE_ADMIN"]})),
-        sign(key, KID, &json!({"sub": "admin"})),
-        sign(key, KID, &json!({"sub": "admin", "auth": []})),
-        sign(key, KID, &json!({"sub": "admin", "auth": ["NOT_A_ROLE"]})),
+        // No exp: a token that would never expire.
+        sign(key, KID, &json!({"sub": "admin", "auth": ["ROLE_ADMIN"]})),
+        sign(key, KID, &json!({"auth": ["ROLE_ADMIN"], "exp": now + 60})),
+        sign(
+            key,
+            KID,
+            &json!({"sub": " ", "auth": ["ROLE_ADMIN"], "exp": now + 60}),
+        ),
+        sign(key, KID, &json!({"sub": "admin", "exp": now + 60})),
+        sign(
+            key,
+            KID,
+            &json!({"sub": "admin", "auth": [], "exp": now + 60}),
+        ),
+        sign(
+            key,
+            KID,
+            &json!({"sub": "admin", "auth": ["NOT_A_ROLE"], "exp": now + 60}),
+        ),
         sign(
             key,
             "unknown-kid",
-            &json!({"sub": "admin", "auth": ["ROLE_ADMIN"]}),
+            &json!({"sub": "admin", "auth": ["ROLE_ADMIN"], "exp": now + 60}),
         ),
     ] {
         let response = admin_list(&t, &token).await;
@@ -110,7 +124,7 @@ async fn a_rotated_backend_key_is_fetched_on_first_use_and_unknown_kids_are_thro
         let forged = sign(
             include_str!("support/test-key.pem"),
             "forged",
-            &json!({"sub": "admin", "auth": ["ROLE_ADMIN"]}),
+            &json!({"sub": "admin", "auth": ["ROLE_ADMIN"], "exp": Utc::now().timestamp() + 60}),
         );
         assert_eq!(admin_list(&t, &forged).await.status, 401);
     }
@@ -126,7 +140,7 @@ async fn a_rotated_backend_key_is_fetched_on_first_use_and_unknown_kids_are_thro
     let rotated = sign(
         include_str!("support/test-key.pem"),
         "rotated",
-        &json!({"sub": "admin", "auth": ["ROLE_ADMIN"]}),
+        &json!({"sub": "admin", "auth": ["ROLE_ADMIN"], "exp": Utc::now().timestamp() + 60}),
     );
     assert_eq!(admin_list(&t, &rotated).await.status, 401);
 }
