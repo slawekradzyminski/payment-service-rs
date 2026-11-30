@@ -131,6 +131,13 @@ impl From<BackendError> for ApiError {
     }
 }
 
+/// A refused state transition is a conflict with the payment's current state.
+impl From<crate::state_machine::TransitionError> for ApiError {
+    fn from(error: crate::state_machine::TransitionError) -> Self {
+        Self::new(StatusCode::CONFLICT, error.to_string())
+    }
+}
+
 /// Database failures, classified as the Java exception handlers do.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {

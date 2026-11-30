@@ -8,11 +8,9 @@
 //!
 //! Every change goes through this module, which rejects anything else.
 
-use axum::http::StatusCode;
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
-use crate::error::ApiError;
 use crate::model::{Payment, PaymentStatus, cents};
 
 pub const ORDER_NOT_PAYABLE: &str = "ORDER_NOT_PAYABLE";
@@ -34,12 +32,24 @@ pub const CAPTURED_STATES: [PaymentStatus; 3] = [
     PaymentStatus::Refunded,
 ];
 
+/// A transition the state machine refuses. HTTP handlers answer it with 409 (see
+/// `From<TransitionError> for ApiError` in [`crate::error`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TransitionError {
+    /// The payment is not in a status the transition starts from.
+    #[error("Payment is {0}")]
+    NotAllowedFrom(PaymentStatus),
+    /// The refund is not positive or more than [`refundable`].
+    #[error("Refund exceeds the refundable amount")]
+    RefundExceedsRefundable,
+}
+
 const PENDING: [PaymentStatus; 2] = [PaymentStatus::RequiresAction, PaymentStatus::Processing];
 const VOIDABLE: [PaymentStatus; 2] = [PaymentStatus::Captured, PaymentStatus::PartiallyRefunded];
 
 /// # Errors
-/// 409 unless the payment is `REQUIRES_ACTION` or `PROCESSING`.
-pub fn capture(payment: &mut Payment, now: NaiveDateTime) -> Result<(), ApiError> {
+/// [`TransitionError::NotAllowedFrom`] unless the payment is `REQUIRES_ACTION` or `PROCESSING`.
+pub fn capture(payment: &mut Payment, now: NaiveDateTime) -> Result<(), TransitionError> {
     require(payment, &PENDING)?;
     payment.status = PaymentStatus::Captured;
     finish_pending(payment, now);
@@ -47,13 +57,13 @@ pub fn capture(payment: &mut Payment, now: NaiveDateTime) -> Result<(), ApiError
 }
 
 /// # Errors
-/// 409 unless the payment is `REQUIRES_ACTION` or `PROCESSING`.
+/// [`TransitionError::NotAllowedFrom`] unless the payment is `REQUIRES_ACTION` or `PROCESSING`.
 pub fn fail(
     payment: &mut Payment,
     failure_code: &str,
     failure_message: &str,
     now: NaiveDateTime,
-) -> Result<(), ApiError> {
+) -> Result<(), TransitionError> {
     require(payment, &PENDING)?;
     payment.status = PaymentStatus::Failed;
     payment.failure_code = Some(failure_code.to_owned());
@@ -94,18 +104,16 @@ pub fn refundable(payment: &Payment) -> Decimal {
 /// Books a card refund and returns the new status.
 ///
 /// # Errors
-/// 409 when the amount is not positive or exceeds [`refundable`].
+/// [`TransitionError::RefundExceedsRefundable`] when the amount is not positive or exceeds
+/// [`refundable`].
 pub fn refund(
     payment: &mut Payment,
     amount: Decimal,
     now: NaiveDateTime,
-) -> Result<PaymentStatus, ApiError> {
+) -> Result<PaymentStatus, TransitionError> {
     let scaled = cents(amount);
     if scaled <= Decimal::ZERO || scaled > refundable(payment) {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "Refund exceeds the refundable amount",
-        ));
+        return Err(TransitionError::RefundExceedsRefundable);
     }
     let mut refunded = payment.refunded_amount + scaled;
     refunded.rescale(2);
@@ -125,14 +133,11 @@ fn finish_pending(payment: &mut Payment, now: NaiveDateTime) {
     payment.updated_at = now;
 }
 
-fn require(payment: &Payment, allowed: &[PaymentStatus]) -> Result<(), ApiError> {
+fn require(payment: &Payment, allowed: &[PaymentStatus]) -> Result<(), TransitionError> {
     if allowed.contains(&payment.status) {
         Ok(())
     } else {
-        Err(ApiError::new(
-            StatusCode::CONFLICT,
-            format!("Payment is {}", payment.status),
-        ))
+        Err(TransitionError::NotAllowedFrom(payment.status))
     }
 }
 
@@ -246,7 +251,11 @@ pub(crate) mod tests {
         let error = fail(&mut p, "X", "x", now()).unwrap_err();
         assert_eq!(
             error,
-            ApiError::new(StatusCode::CONFLICT, "Payment is CAPTURED")
+            TransitionError::NotAllowedFrom(PaymentStatus::Captured)
+        );
+        assert_eq!(
+            crate::error::ApiError::from(error),
+            crate::error::ApiError::new(axum::http::StatusCode::CONFLICT, "Payment is CAPTURED")
         );
     }
 

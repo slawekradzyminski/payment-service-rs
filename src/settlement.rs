@@ -13,7 +13,7 @@ use crate::app::App;
 use crate::card;
 use crate::correlation;
 use crate::db;
-use crate::error::{ApiError, StoreError};
+use crate::error::StoreError;
 use crate::model::{PaymentStatus, Settlement};
 use crate::outbox;
 use crate::state_machine;
@@ -31,7 +31,7 @@ enum SettleError {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
-    State(#[from] ApiError),
+    State(#[from] state_machine::TransitionError),
 }
 
 impl SettlementJob {
