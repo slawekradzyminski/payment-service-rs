@@ -356,8 +356,7 @@ async fn events_handler(
         .unwrap_or(100);
     let types: Vec<String> = query
         .get("types")
-        .map(|t| t.split(',').map(ToOwned::to_owned).collect())
-        .unwrap_or_default();
+        .map_or_default(|t| t.split(',').map(ToOwned::to_owned).collect());
     let mut matched = Vec::new();
     let mut next_cursor = after;
     let mut has_more = false;

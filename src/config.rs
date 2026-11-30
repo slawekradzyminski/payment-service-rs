@@ -296,7 +296,7 @@ impl Config {
             service_token,
             webhook_secret,
             settlement_delay: duration("PAYMENT_SETTLEMENT_DELAY", Duration::from_secs(10))?,
-            three_ds_timeout: duration("PAYMENT_THREE_DS_TIMEOUT", Duration::from_secs(15 * 60))?,
+            three_ds_timeout: duration("PAYMENT_THREE_DS_TIMEOUT", Duration::from_mins(15))?,
             settlement_enabled: flag("PAYMENT_SETTLEMENT_ENABLED", true)?,
             settlement_interval: duration("PAYMENT_SETTLEMENT_INTERVAL", Duration::from_secs(2))?,
             notifications_retry_enabled: flag("PAYMENT_NOTIFICATIONS_RETRY_ENABLED", true)?,
@@ -525,9 +525,9 @@ mod tests {
     #[test]
     fn spring_durations_are_understood() {
         assert_eq!(parse_duration("PT10S"), Some(Duration::from_secs(10)));
-        assert_eq!(parse_duration("PT15M"), Some(Duration::from_secs(900)));
+        assert_eq!(parse_duration("PT15M"), Some(Duration::from_mins(15)));
         assert_eq!(parse_duration("PT0.5S"), Some(Duration::from_millis(500)));
-        assert_eq!(parse_duration("P1DT1H"), Some(Duration::from_secs(90_000)));
+        assert_eq!(parse_duration("P1DT1H"), Some(Duration::from_hours(25)));
         assert_eq!(parse_duration("10s"), Some(Duration::from_secs(10)));
         assert_eq!(parse_duration("250"), Some(Duration::from_millis(250)));
         assert_eq!(parse_duration("2m"), Some(Duration::from_secs(120)));

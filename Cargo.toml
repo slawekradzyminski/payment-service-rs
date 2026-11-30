@@ -2,7 +2,7 @@
 name = "payment-service-rs"
 version = "1.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.100"
 description = "Rust port of payment-service: simulated card payments, 3-D Secure, signed result notifications and card refunds"
 repository = "https://github.com/slawekradzyminski/payment-service-rs"
 publish = false

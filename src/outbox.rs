@@ -32,7 +32,7 @@ use crate::telemetry::{Kind, Telemetry};
 pub const MAX_ATTEMPTS: i32 = 10;
 const BATCH_SIZE: i64 = 20;
 const FIRST_BACKOFF: Duration = Duration::from_secs(30);
-const MAX_BACKOFF: Duration = Duration::from_secs(30 * 60);
+const MAX_BACKOFF: Duration = Duration::from_mins(30);
 const ERROR_LENGTH: usize = 500;
 const FAILURE_MESSAGE_LENGTH: usize = 255;
 pub const SPAN_NAME: &str = "dispatch payment-result";
@@ -421,9 +421,9 @@ mod tests {
         assert_eq!(backoff(1), Duration::from_secs(30));
         assert_eq!(backoff(2), Duration::from_secs(60));
         assert_eq!(backoff(3), Duration::from_secs(120));
-        assert_eq!(backoff(6), Duration::from_secs(960));
-        assert_eq!(backoff(7), Duration::from_secs(1800));
-        assert_eq!(backoff(50), Duration::from_secs(1800));
+        assert_eq!(backoff(6), Duration::from_mins(16));
+        assert_eq!(backoff(7), Duration::from_mins(30));
+        assert_eq!(backoff(50), Duration::from_mins(30));
     }
 
     #[test]
