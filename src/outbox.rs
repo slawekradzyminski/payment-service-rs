@@ -67,20 +67,20 @@ pub async fn enqueue(
 ) -> Result<Uuid, StoreError> {
     assert!(
         matches!(
-            payment.status,
+            payment.status(),
             PaymentStatus::Captured | PaymentStatus::Failed
         ),
         "Only CAPTURED or FAILED results are sent, not {}",
-        payment.status
+        payment.status()
     );
     let request_id = Uuid::new_v4();
     let payload = serde_json::to_string(&PaymentResultRequest {
         request_id,
         payment_id: payment.id,
-        status: payment.status.as_str(),
-        amount: payment.amount,
+        status: payment.status().as_str(),
+        amount: payment.amount(),
         currency: &payment.currency,
-        failure_code: payment.failure_code.as_deref(),
+        failure_code: payment.failure_code(),
     })
     .expect("result payload serializes");
     let own_ids = payment.correlation_request_id.is_some() || payment.traceparent.is_some();

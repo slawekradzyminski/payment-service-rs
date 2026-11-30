@@ -98,17 +98,17 @@ impl SettlementJob {
         let Some(mut payment) = db::find_payment(&mut tx, id).await? else {
             return Ok(false);
         };
-        if payment.settle_at.is_none_or(|at| at > now) {
+        if payment.settle_at().is_none_or(|at| at > now) {
             return Ok(false);
         }
-        if payment.status == PaymentStatus::RequiresAction {
+        if payment.status() == PaymentStatus::RequiresAction {
             state_machine::fail(
                 &mut payment,
                 card::THREE_DS_EXPIRED,
                 card::failure_message(card::THREE_DS_EXPIRED),
                 now,
             )?;
-        } else if payment.settlement == Some(Settlement::Timeout) {
+        } else if payment.settlement() == Some(Settlement::Timeout) {
             state_machine::fail(
                 &mut payment,
                 card::PROVIDER_TIMEOUT,
@@ -126,7 +126,7 @@ impl SettlementJob {
             "Payment {} for order {} settled: {}",
             payment.id,
             payment.order_id,
-            payment.status
+            payment.status()
         );
         Ok(true)
     }

@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::clock::format_local;
 
-/// Lifecycle of a card payment; see [`crate::state_machine`] for the allowed transitions.
+/// Lifecycle of a card payment; see [`state_machine`] for the allowed transitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PaymentStatus {
@@ -120,9 +120,36 @@ impl Settlement {
     }
 }
 
-/// A card payment for one backend order (table `payments`).
+pub mod state_machine;
+
+/// A card payment for one backend order (table `payments`). The lifecycle fields (status,
+/// amounts, failure, settlement deadline, version) are private: they change only through
+/// [`state_machine`], and are read through the accessors.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Payment {
+    pub id: Uuid,
+    pub order_id: i64,
+    pub username: String,
+    status: PaymentStatus,
+    amount: Decimal,
+    refunded_amount: Decimal,
+    pub currency: String,
+    pub card_brand: CardBrand,
+    pub card_last4: String,
+    failure_code: Option<String>,
+    failure_message: Option<String>,
+    settlement: Option<Settlement>,
+    settle_at: Option<NaiveDateTime>,
+    pub correlation_request_id: Option<String>,
+    pub traceparent: Option<String>,
+    version: i64,
+    pub created_at: NaiveDateTime,
+    updated_at: NaiveDateTime,
+}
+
+/// Every column of a stored payment, for [`Payment::restore`].
+#[derive(Debug, Clone)]
+pub(crate) struct PaymentRecord {
     pub id: Uuid,
     pub order_id: i64,
     pub username: String,
@@ -135,14 +162,90 @@ pub struct Payment {
     pub failure_code: Option<String>,
     pub failure_message: Option<String>,
     pub settlement: Option<Settlement>,
-    /// When a `PROCESSING` payment settles, or when an unanswered 3-D Secure challenge expires.
     pub settle_at: Option<NaiveDateTime>,
     pub correlation_request_id: Option<String>,
     pub traceparent: Option<String>,
-    /// Optimistic-lock version (Hibernate `@Version`): 0 on insert, +1 on every update.
     pub version: i64,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
+}
+
+impl Payment {
+    /// A payment as the database stored it (the repository's row mapping).
+    pub(crate) fn restore(record: PaymentRecord) -> Self {
+        Self {
+            id: record.id,
+            order_id: record.order_id,
+            username: record.username,
+            status: record.status,
+            amount: record.amount,
+            refunded_amount: record.refunded_amount,
+            currency: record.currency,
+            card_brand: record.card_brand,
+            card_last4: record.card_last4,
+            failure_code: record.failure_code,
+            failure_message: record.failure_message,
+            settlement: record.settlement,
+            settle_at: record.settle_at,
+            correlation_request_id: record.correlation_request_id,
+            traceparent: record.traceparent,
+            version: record.version,
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+        }
+    }
+
+    /// The optimistic-lock version was bumped by a successful update.
+    pub(crate) fn saved(&mut self) {
+        self.version += 1;
+    }
+
+    #[must_use]
+    pub fn status(&self) -> PaymentStatus {
+        self.status
+    }
+
+    #[must_use]
+    pub fn amount(&self) -> Decimal {
+        self.amount
+    }
+
+    #[must_use]
+    pub fn refunded_amount(&self) -> Decimal {
+        self.refunded_amount
+    }
+
+    #[must_use]
+    pub fn failure_code(&self) -> Option<&str> {
+        self.failure_code.as_deref()
+    }
+
+    #[must_use]
+    pub fn failure_message(&self) -> Option<&str> {
+        self.failure_message.as_deref()
+    }
+
+    #[must_use]
+    pub fn settlement(&self) -> Option<Settlement> {
+        self.settlement
+    }
+
+    /// When a `PROCESSING` payment settles, or when an unanswered 3-D Secure challenge expires.
+    #[must_use]
+    pub fn settle_at(&self) -> Option<NaiveDateTime> {
+        self.settle_at
+    }
+
+    /// Optimistic-lock version (Hibernate `@Version`): 0 on insert, +1 on every update.
+    #[must_use]
+    pub fn version(&self) -> i64 {
+        self.version
+    }
+
+    #[must_use]
+    pub fn updated_at(&self) -> NaiveDateTime {
+        self.updated_at
+    }
 }
 
 /// `BigDecimal.setScale(2, RoundingMode.HALF_UP)`.

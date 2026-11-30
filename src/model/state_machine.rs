@@ -6,12 +6,16 @@
 //!                  └─► FAILED    └─► VOIDED ◄────────────┘ (backend: order not payable)
 //! ```
 //!
-//! Every change goes through this module, which rejects anything else.
+//! A payment starts in one of the states of [`Start`] ([`open`]); every later change goes through
+//! this module, which rejects anything else. The payment's lifecycle fields are private to
+//! [`crate::model`], so no other code can bypass it.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
-use crate::model::{Payment, PaymentStatus, cents};
+use uuid::Uuid;
+
+use crate::model::{CardBrand, Payment, PaymentStatus, Settlement, cents};
 
 pub const ORDER_NOT_PAYABLE: &str = "ORDER_NOT_PAYABLE";
 pub const VOIDED_NOT_PAYABLE: &str = "The order was no longer payable; the capture was voided";
@@ -46,6 +50,77 @@ pub enum TransitionError {
 
 const PENDING: [PaymentStatus; 2] = [PaymentStatus::RequiresAction, PaymentStatus::Processing];
 const VOIDABLE: [PaymentStatus; 2] = [PaymentStatus::Captured, PaymentStatus::PartiallyRefunded];
+
+/// What a new payment is, before the provider has decided.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewPayment {
+    pub id: Uuid,
+    pub order_id: i64,
+    pub username: String,
+    pub amount: Decimal,
+    pub currency: String,
+    pub card_brand: CardBrand,
+    pub card_last4: String,
+    pub correlation_request_id: Option<String>,
+    pub traceparent: Option<String>,
+}
+
+/// The state a new payment starts in, from the provider's decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Start {
+    Captured,
+    Failed {
+        code: String,
+        message: String,
+    },
+    /// A 3-D Secure challenge that expires at `deadline`.
+    RequiresAction {
+        deadline: NaiveDateTime,
+    },
+    /// Settles (or times out, as `settlement` says) at `at`.
+    Processing {
+        settlement: Settlement,
+        at: NaiveDateTime,
+    },
+}
+
+/// A new payment (version 0, nothing refunded) in its starting state.
+#[must_use]
+pub fn open(new: NewPayment, start: Start, now: NaiveDateTime) -> Payment {
+    let (status, failure, settlement, settle_at) = match start {
+        Start::Captured => (PaymentStatus::Captured, None, None, None),
+        Start::Failed { code, message } => {
+            (PaymentStatus::Failed, Some((code, message)), None, None)
+        }
+        Start::RequiresAction { deadline } => {
+            (PaymentStatus::RequiresAction, None, None, Some(deadline))
+        }
+        Start::Processing { settlement, at } => {
+            (PaymentStatus::Processing, None, Some(settlement), Some(at))
+        }
+    };
+    let (failure_code, failure_message) = failure.unzip();
+    Payment {
+        id: new.id,
+        order_id: new.order_id,
+        username: new.username,
+        status,
+        amount: new.amount,
+        refunded_amount: cents(Decimal::ZERO),
+        currency: new.currency,
+        card_brand: new.card_brand,
+        card_last4: new.card_last4,
+        failure_code,
+        failure_message,
+        settlement,
+        settle_at,
+        correlation_request_id: new.correlation_request_id,
+        traceparent: new.traceparent,
+        version: 0,
+        created_at: now,
+        updated_at: now,
+    }
+}
 
 /// # Errors
 /// [`TransitionError::NotAllowedFrom`] unless the payment is `REQUIRES_ACTION` or `PROCESSING`.
@@ -144,10 +219,8 @@ fn require(payment: &Payment, allowed: &[PaymentStatus]) -> Result<(), Transitio
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::model::{CardBrand, Settlement};
     use chrono::NaiveDate;
     use std::str::FromStr;
-    use uuid::Uuid;
 
     pub(crate) fn payment(status: PaymentStatus, amount: &str) -> Payment {
         let at = NaiveDate::from_ymd_opt(2026, 11, 1)
@@ -257,6 +330,55 @@ pub(crate) mod tests {
             crate::error::ApiError::from(error),
             crate::error::ApiError::new(axum::http::StatusCode::CONFLICT, "Payment is CAPTURED")
         );
+    }
+
+    #[test]
+    fn a_new_payment_starts_in_the_decided_state() {
+        let new = NewPayment {
+            id: Uuid::nil(),
+            order_id: 3,
+            username: "alice".into(),
+            amount: d("12.50"),
+            currency: "USD".into(),
+            card_brand: CardBrand::Visa,
+            card_last4: "4242".into(),
+            correlation_request_id: None,
+            traceparent: None,
+        };
+        let failed = open(
+            new.clone(),
+            Start::Failed {
+                code: "CARD_DECLINED".into(),
+                message: "declined".into(),
+            },
+            now(),
+        );
+        assert_eq!(
+            (failed.status(), failed.failure_code(), failed.version()),
+            (PaymentStatus::Failed, Some("CARD_DECLINED"), 0)
+        );
+        assert_eq!(failed.refunded_amount().to_string(), "0.00");
+        let processing = open(
+            new,
+            Start::Processing {
+                settlement: Settlement::Timeout,
+                at: now(),
+            },
+            now(),
+        );
+        assert_eq!(
+            (
+                processing.status(),
+                processing.settlement(),
+                processing.settle_at()
+            ),
+            (
+                PaymentStatus::Processing,
+                Some(Settlement::Timeout),
+                Some(now())
+            )
+        );
+        assert_eq!(processing.created_at, processing.updated_at());
     }
 
     #[test]

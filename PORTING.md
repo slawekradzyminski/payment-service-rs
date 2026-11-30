@@ -22,7 +22,7 @@ refunds from the backend's commerce events. Port 4004. The backend never calls i
 | `CorrelationFilter`, `CorrelationInterceptor`, `Correlation` | `correlation.rs`, `http.rs`, `backend.rs` | MDC replaced by a Tokio task-local |
 | `Spans`, `SwitchableSampler`, `TracingConfig` | `telemetry.rs` | OpenTelemetry SDK + OTLP HTTP; same span names, kinds and parents |
 | `PaymentService`, `OrderPaymentLocks` | `payments.rs`, `db.rs` | Same check order; row lock `order_payment_locks`; no pooled connection held during backend calls |
-| `PaymentStateMachine` | `state_machine.rs` | |
+| `PaymentStateMachine` | `model/state_machine.rs` (re-exported as `state_machine`) | Lifecycle fields of `Payment` are private to `model`, so only the state machine changes them |
 | `CardChecks`, `FakeCardProvider` | `card.rs` | |
 | `PaymentResultOutbox`, `PaymentResultDispatcher`, `PaymentSignature`, `PaymentOutboxMetrics` | `outbox.rs`, `signature.rs`, `metrics.rs` | Worker task with coalesced triggers; backoff 30 s doubling to 30 min, 10 attempts |
 | `SettlementJob` | `settlement.rs` | |

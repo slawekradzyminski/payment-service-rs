@@ -27,9 +27,11 @@ pub mod refunds;
 pub mod request;
 pub mod settlement;
 pub mod signature;
-pub mod state_machine;
 pub mod supervise;
 pub mod telemetry;
+
+/// The payment state machine lives under [`model`] so that only it can change a payment's state.
+pub use model::state_machine;
 
 use std::sync::Arc;
 

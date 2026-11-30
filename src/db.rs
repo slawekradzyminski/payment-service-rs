@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::config::DbConfig;
 use crate::error::StoreError;
-use crate::model::{CardBrand, Payment, PaymentStatus, Settlement, cents};
+use crate::model::{CardBrand, Payment, PaymentRecord, PaymentStatus, Settlement, cents};
 
 /// Connection options; `search_path` is the configured schema (JDBC `currentSchema`).
 #[must_use]
@@ -54,7 +54,7 @@ fn payment(row: &PgRow) -> Result<Payment, sqlx::Error> {
     let status: String = row.try_get("status")?;
     let brand: String = row.try_get("card_brand")?;
     let settlement: Option<String> = row.try_get("settlement")?;
-    Ok(Payment {
+    Ok(Payment::restore(PaymentRecord {
         id: row.try_get("id")?,
         order_id: row.try_get("order_id")?,
         username: row.try_get("username")?,
@@ -81,7 +81,7 @@ fn payment(row: &PgRow) -> Result<Payment, sqlx::Error> {
         version: row.try_get("version")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
-    })
+    }))
 }
 
 fn statuses(list: &[PaymentStatus]) -> Vec<String> {
@@ -212,21 +212,21 @@ pub async fn insert_payment(conn: &mut PgConnection, p: &Payment) -> Result<(), 
     .bind(p.id)
     .bind(p.order_id)
     .bind(&p.username)
-    .bind(p.status.as_str())
-    .bind(p.amount)
-    .bind(p.refunded_amount)
+    .bind(p.status().as_str())
+    .bind(p.amount())
+    .bind(p.refunded_amount())
     .bind(&p.currency)
     .bind(p.card_brand.as_str())
     .bind(&p.card_last4)
-    .bind(&p.failure_code)
-    .bind(&p.failure_message)
-    .bind(p.settlement.map(Settlement::as_str))
-    .bind(p.settle_at)
+    .bind(p.failure_code())
+    .bind(p.failure_message())
+    .bind(p.settlement().map(Settlement::as_str))
+    .bind(p.settle_at())
     .bind(&p.correlation_request_id)
     .bind(&p.traceparent)
-    .bind(p.version)
+    .bind(p.version())
     .bind(p.created_at)
-    .bind(p.updated_at)
+    .bind(p.updated_at())
     .execute(conn)
     .await?;
     Ok(())
@@ -238,23 +238,23 @@ pub async fn update_payment(conn: &mut PgConnection, p: &mut Payment) -> Result<
     let updated = sqlx::query(
         "UPDATE payments SET status = $1, amount = $2, refunded_amount = $3, failure_code = $4, failure_message = $5, settlement = $6, settle_at = $7, updated_at = $8, version = version + 1 WHERE id = $9 AND version = $10",
     )
-    .bind(p.status.as_str())
-    .bind(p.amount)
-    .bind(p.refunded_amount)
-    .bind(&p.failure_code)
-    .bind(&p.failure_message)
-    .bind(p.settlement.map(Settlement::as_str))
-    .bind(p.settle_at)
-    .bind(p.updated_at)
+    .bind(p.status().as_str())
+    .bind(p.amount())
+    .bind(p.refunded_amount())
+    .bind(p.failure_code())
+    .bind(p.failure_message())
+    .bind(p.settlement().map(Settlement::as_str))
+    .bind(p.settle_at())
+    .bind(p.updated_at())
     .bind(p.id)
-    .bind(p.version)
+    .bind(p.version())
     .execute(conn)
     .await?
     .rows_affected();
     if updated == 0 {
         return Err(StoreError::OptimisticLock);
     }
-    p.version += 1;
+    p.saved();
     Ok(())
 }
 

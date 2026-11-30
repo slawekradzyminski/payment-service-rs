@@ -15,7 +15,7 @@ use crate::error::ApiError;
 use crate::jwt::Principal;
 use crate::model::{PageDto, Payment, PaymentDto, PaymentStatus, Settlement, cents};
 use crate::outbox;
-use crate::state_machine::{self, BLOCKING};
+use crate::state_machine::{self, BLOCKING, NewPayment, Start};
 
 pub const CURRENCY: &str = "USD";
 const INVALID_KEY: &str = "Idempotency-Key header is required and must match ^[A-Za-z0-9_-]{8,64}$";
@@ -219,7 +219,7 @@ async fn create_locked(
     .await?;
     let mut enqueued = expired;
     if matches!(
-        payment.status,
+        payment.status(),
         PaymentStatus::Captured | PaymentStatus::Failed
     ) {
         let copies = if decision.notify_twice { 2 } else { 1 };
@@ -231,7 +231,7 @@ async fn create_locked(
         payment.id,
         order_id,
         principal.username,
-        payment.status,
+        payment.status(),
         payment.card_brand,
         payment.card_last4
     );
@@ -257,49 +257,42 @@ fn new_payment(
 ) -> Payment {
     let now = app.clock.now();
     let ids = correlation::current();
-    let mut payment = Payment {
-        id: Uuid::new_v4(),
-        order_id,
-        username,
-        status: PaymentStatus::Captured,
-        amount,
-        refunded_amount: cents(Decimal::ZERO),
-        currency: CURRENCY.to_owned(),
-        card_brand: decision.brand,
-        card_last4: decision.last4.clone(),
-        failure_code: None,
-        failure_message: None,
-        settlement: None,
-        settle_at: None,
-        traceparent: ids.traceparent(),
-        correlation_request_id: ids.request_id,
-        version: 0,
-        created_at: now,
-        updated_at: now,
-    };
-    match decision.outcome {
-        Outcome::Captured => {}
+    let start = match decision.outcome {
+        Outcome::Captured => Start::Captured,
         Outcome::Failed => {
             let code = decision.failure_code.unwrap_or_default();
-            payment.status = PaymentStatus::Failed;
-            payment.failure_code = Some(code.to_owned());
-            payment.failure_message = Some(card::failure_message(code).to_owned());
+            Start::Failed {
+                code: code.to_owned(),
+                message: card::failure_message(code).to_owned(),
+            }
         }
-        Outcome::RequiresAction => {
-            payment.status = PaymentStatus::RequiresAction;
-            payment.settle_at = Some(after(now, app.three_ds_timeout));
-        }
-        Outcome::Settles | Outcome::TimesOut => {
-            payment.status = PaymentStatus::Processing;
-            payment.settlement = Some(if decision.outcome == Outcome::Settles {
+        Outcome::RequiresAction => Start::RequiresAction {
+            deadline: after(now, app.three_ds_timeout),
+        },
+        Outcome::Settles | Outcome::TimesOut => Start::Processing {
+            settlement: if decision.outcome == Outcome::Settles {
                 Settlement::Capture
             } else {
                 Settlement::Timeout
-            });
-            payment.settle_at = Some(after(now, app.settlement_delay));
-        }
-    }
-    payment
+            },
+            at: after(now, app.settlement_delay),
+        },
+    };
+    state_machine::open(
+        NewPayment {
+            id: Uuid::new_v4(),
+            order_id,
+            username,
+            amount,
+            currency: CURRENCY.to_owned(),
+            card_brand: decision.brand,
+            card_last4: decision.last4.clone(),
+            traceparent: ids.traceparent(),
+            correlation_request_id: ids.request_id,
+        },
+        start,
+        now,
+    )
 }
 
 /// Abandoned 3-D Secure challenges must not keep the customer from paying again.
@@ -355,7 +348,7 @@ pub async fn complete_three_ds(
         app.dispatcher.trigger();
         return Err(conflict(NO_ACTION_REQUIRED));
     }
-    if payment.status != PaymentStatus::RequiresAction {
+    if payment.status() != PaymentStatus::RequiresAction {
         return Err(conflict(NO_ACTION_REQUIRED));
     }
     if card::three_ds_approved(code) {
@@ -375,7 +368,7 @@ pub async fn complete_three_ds(
     tracing::info!(
         "3-D Secure for payment {} answered: {}",
         payment.id,
-        payment.status
+        payment.status()
     );
     Ok(PaymentDto::from(&payment))
 }
