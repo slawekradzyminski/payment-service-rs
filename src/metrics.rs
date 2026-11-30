@@ -104,7 +104,7 @@ impl Metrics {
     /// # Panics
     /// A metrics mutex was poisoned by a panicking thread.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)] // counts far below 2^52
+    #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
     pub fn render(&self, outbox_pending: Option<i64>, pool: PoolSnapshot) -> String {
         let mut out = String::new();
         let gauge = |out: &mut String, name: &str, help: &str, labels: &str, value: f64| {

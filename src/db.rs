@@ -1,9 +1,5 @@
 //! The connection pool and every query. Tables and columns are the Flyway schema's; queries mirror
 //! the Java repositories (Spring Data methods and their JPQL).
-//!
-//! Every function fails only with a [`StoreError`] from the database, so their docs leave the
-//! `# Errors` section out.
-#![allow(clippy::missing_errors_doc)]
 
 use std::time::Duration;
 
@@ -370,7 +366,10 @@ fn outbox_row(row: &PgRow) -> Result<OutboxRow, sqlx::Error> {
     })
 }
 
-#[allow(clippy::too_many_arguments)] // one argument per column of the row
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per column of the row"
+)]
 pub async fn insert_outbox(
     conn: &mut PgConnection,
     request_id: Uuid,

@@ -318,7 +318,10 @@ impl SpanGuard {
     }
 
     /// Adds a span attribute.
-    #[allow(clippy::needless_pass_by_value)] // call sites pass ids and numbers, as Java's tag(key, Object)
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "call sites pass ids and numbers, as Java's tag(key, Object)"
+    )]
     pub fn tag(&mut self, key: &'static str, value: impl ToString) -> &mut Self {
         if let Some(span) = &mut self.span {
             span.set_attribute(KeyValue::new(key, value.to_string()));

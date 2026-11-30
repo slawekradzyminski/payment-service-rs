@@ -27,7 +27,8 @@ cargo test --locked
 - `cargo test` starts a disposable PostgreSQL container for the integration tests
   (`tests/flows/support/mod.rs`); Docker must be running. Set `TEST_DATABASE_URL` to use an existing
   database instead.
-- Never silence a clippy lint with `#[allow(...)]` without a comment saying why.
+- Silence a lint only on the item that needs it, with `#[expect(..., reason = "...")]`; keep
+  `#[allow]` (with a comment) only where the lint does not fire on every build.
 - When the Dockerfile, runtime configuration or anything on the wire changes, also build the
   image and run the container contract, as CI does:
   `docker build -t payment-service-rs:local . && scripts/container-smoke.sh payment-service-rs:local`

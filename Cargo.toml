@@ -50,6 +50,11 @@ unsafe_code = "forbid"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+# Applications, not published libraries: no caller needs `#[must_use]` hints or
+# `# Errors`/`# Panics` sections on every public function of internal modules.
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
 
 [profile.release]
 strip = true

@@ -32,7 +32,10 @@ impl Migration {
 
 /// CRC-32 over every line without its terminator (a leading BOM removed), as a signed int.
 #[must_use]
-#[allow(clippy::cast_possible_wrap)] // Flyway stores the unsigned CRC as a Java int
+#[expect(
+    clippy::cast_possible_wrap,
+    reason = "Flyway stores the unsigned CRC as a Java int"
+)]
 pub fn flyway_checksum(sql: &str) -> i32 {
     let mut crc = crc32fast::Hasher::new();
     let text = sql.strip_prefix('\u{feff}').unwrap_or(sql);
@@ -107,7 +110,10 @@ pub async fn run(connection: &mut PgConnection, schema: &str) -> Result<usize, M
     result
 }
 
-#[allow(clippy::too_many_lines)] // Flyway's steps in order: create, validate, apply
+#[expect(
+    clippy::too_many_lines,
+    reason = "Flyway's steps in order: create, validate, apply"
+)]
 async fn migrate_locked(
     connection: &mut PgConnection,
     schema: &str,
