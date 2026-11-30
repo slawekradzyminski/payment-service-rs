@@ -26,6 +26,7 @@ use crate::metrics::Metrics;
 use crate::model::{Payment, PaymentStatus, serialize_decimal};
 use crate::signature::Signature;
 use crate::state_machine::{self, VOIDED_NOT_PAYABLE};
+use crate::supervise;
 use crate::telemetry::{Kind, Telemetry};
 
 pub const MAX_ATTEMPTS: i32 = 10;
@@ -199,8 +200,16 @@ impl Dispatcher {
                     Job::Dispatch => {
                         let Some(inner) = weak.upgrade() else { break };
                         inner.queued.store(false, Ordering::SeqCst);
-                        if let Err(error) = (Self { inner }).dispatch_due().await {
-                            tracing::warn!(error = %error, "Could not dispatch payment results; the scheduled retry sends them");
+                        // A panic in one run must not end the worker: later triggers would
+                        // then wait for the scheduled retry.
+                        match supervise::catch((Self { inner }).dispatch_due()).await {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(error)) => {
+                                tracing::warn!(error = %error, "Could not dispatch payment results; the scheduled retry sends them");
+                            }
+                            Err(panic) => {
+                                tracing::error!(error = %panic, "Payment result dispatch panicked; the scheduled retry sends the results");
+                            }
                         }
                     }
                 }

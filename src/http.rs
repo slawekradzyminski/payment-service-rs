@@ -16,6 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde_json::{Value, json};
+use tower_http::catch_panic::CatchPanicLayer;
 
 use crate::app::App;
 use crate::clock::format_error_timestamp;
@@ -55,11 +56,21 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v3/api-docs.yaml", get(api_docs_yaml))
         .route_layer(middleware::from_fn(remember_route))
         .fallback(|| async { ApiError::Spring(StatusCode::NOT_FOUND) })
-        .with_state(app.clone());
+        .with_state(app.clone())
+        // A panicking handler answers Spring's 500 (rendered by the pipeline, with the request
+        // id and security headers) instead of dropping the connection.
+        .layer(CatchPanicLayer::custom(panic_response));
     // The pipeline wraps the whole router: axum sets a 405's `Allow` header after route layers.
+    // The outer catch covers a panic in the pipeline itself (bare 500).
     Router::new()
         .fallback_service(routes)
         .layer(middleware::from_fn_with_state(app, pipeline))
+        .layer(CatchPanicLayer::custom(panic_response))
+}
+
+/// The panic itself is logged by the panic hook ([`crate::logging::install_panic_hook`]).
+fn panic_response(_: Box<dyn std::any::Any + Send + 'static>) -> Response {
+    ApiError::internal().into_response()
 }
 
 async fn remember_route(request: Request, next: Next) -> Response {
@@ -491,6 +502,32 @@ pub fn server_base_url(headers: &HeaderMap) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_panicking_handler_answers_a_spring_500() {
+        use tower::ServiceExt;
+        let router: Router = Router::new()
+            .route(
+                "/boom",
+                get(|| async {
+                    let fail = true;
+                    assert!(!fail, "handler bug");
+                    "unreachable"
+                }),
+            )
+            .layer(CatchPanicLayer::custom(panic_response));
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/boom")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(response.extensions().get::<SpringErrorMarker>().is_some());
+    }
 
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
         let mut map = HeaderMap::new();

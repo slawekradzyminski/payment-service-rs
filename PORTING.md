@@ -29,6 +29,7 @@ refunds from the backend's commerce events. Port 4004. The backend never calls i
 | `RefundService`, `CardRefundRequestedHandler`, `EventFeedPoller` | `refunds.rs`, `events.rs` | Poison/transient classification as in `isPoisonEvent` |
 | `EventBrokerConfig`, `EventBrokerListener` | `broker.rs` | AMQP 1.0 instead of the Artemis core protocol (below) |
 | `RestBackendClient`, `BackendErrorMapper` | `backend.rs` | 2 s connect / 10 s read timeout, no redirects, HTTP/1.1 |
+| (Spring's per-run exception handling) | `supervise.rs` | Panics caught per job run / task and restarted with backoff |
 | `ClockConfig` | `clock.rs` | Microsecond clock, Jackson's `LocalDateTime` format |
 | Flyway | `migrate.rs` | The same four files in `migrations/`, unchanged |
 | SpringDoc | `openapi/` | The Java service's generated document, served as is |
@@ -70,6 +71,7 @@ refunds from the backend's commerce events. Port 4004. The backend never calls i
 | Health checks only the database (no `diskSpace` indicator) | Not meaningful for this service | None (details are hidden anyway) |
 | The disk-free and ready-time metrics, `Vary` headers of Spring MVC are not sent | Framework internals | None |
 | The migrator takes its own advisory lock, not Flyway's | Flyway's lock id is an implementation detail | Do not start a Java and a Rust instance against an empty schema at the same instant |
+| Panics: a panicking request answers Spring's 500 body; a panicking background job (settlement, result retry, feed poll, broker listener, dispatcher worker) is logged at ERROR and restarted with a backoff of 1 s doubling to 60 s; every panic is logged through the console/ECS logger with its location | A Rust panic would otherwise drop the connection or end the task silently while health stays UP; Spring catches exceptions per request and per scheduled run | None in normal operation; an operator sees `panicked` ERROR lines instead of a silently stopped job |
 | Memory: about 4 MiB RSS against about 96 MiB for the native Java image | | The 160 MiB limit is generous |
 
 ## Verification

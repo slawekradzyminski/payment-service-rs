@@ -24,6 +24,7 @@ fn main() -> ExitCode {
         }
     };
     logging::init(config.ecs_logs);
+    logging::install_panic_hook();
     // The OTLP exporter sends from its own thread with a blocking client, so it is built (and
     // later shut down) outside the async runtime.
     let (telemetry, provider) = if config.tracing_enabled {

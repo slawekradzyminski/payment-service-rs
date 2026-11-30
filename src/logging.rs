@@ -27,6 +27,25 @@ pub fn init(ecs: bool) {
     let _ = Registry::default().with(filter).with(layer).try_init();
 }
 
+/// Logs every panic through `tracing` (so it reaches the ECS log with the correlation ids of the
+/// task that panicked) instead of the default plain line on stderr. The payload is the panic
+/// message; the code never formats card data into one.
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let message = crate::supervise::panic_message(info.payload());
+        let location = info.location().map_or_else(
+            || "unknown location".to_owned(),
+            |at| format!("{}:{}", at.file(), at.line()),
+        );
+        let thread = std::thread::current();
+        tracing::error!(
+            error = %message,
+            "Panic in thread '{}' at {location}",
+            thread.name().unwrap_or("unnamed")
+        );
+    }));
+}
+
 pub struct ConsoleLayer {
     ecs: bool,
 }

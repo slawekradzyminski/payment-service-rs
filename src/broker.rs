@@ -26,6 +26,7 @@ use crate::backend::FeedEvent;
 use crate::config::BrokerConfig;
 use crate::correlation;
 use crate::events::{CONSUMER, EventProcessor};
+use crate::supervise;
 
 const RECOVERY_INTERVAL: Duration = Duration::from_secs(5);
 const TRACEPARENT: &str = "traceparent";
@@ -50,10 +51,17 @@ pub async fn run(config: BrokerConfig, processor: Arc<EventProcessor>) {
 async fn consume(index: usize, config: &BrokerConfig, processor: &EventProcessor) {
     let queue = queue_of(&config.address);
     loop {
-        match session(index, config, &queue, processor).await {
-            Ok(()) => tracing::warn!("Event broker link to {queue} closed; reconnecting"),
-            Err(error) => tracing::warn!(
+        // A panic while handling a message ends only this session: the unsettled delivery
+        // goes back to the queue when the link drops, and the consumer reconnects.
+        match supervise::catch(Box::pin(session(index, config, &queue, processor))).await {
+            Ok(Ok(())) => tracing::warn!("Event broker link to {queue} closed; reconnecting"),
+            Ok(Err(error)) => tracing::warn!(
                 "Event broker unavailable ({error}); reconnecting to {queue} in {} s",
+                RECOVERY_INTERVAL.as_secs()
+            ),
+            Err(panic) => tracing::error!(
+                error = %panic,
+                "Event broker consumer {index} panicked; reconnecting to {queue} in {} s",
                 RECOVERY_INTERVAL.as_secs()
             ),
         }

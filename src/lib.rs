@@ -28,11 +28,10 @@ pub mod request;
 pub mod settlement;
 pub mod signature;
 pub mod state_machine;
+pub mod supervise;
 pub mod telemetry;
 
-use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::task::JoinSet;
 
@@ -40,27 +39,14 @@ use crate::app::App;
 use crate::config::{Config, Transport};
 use crate::events::EventProcessor;
 use crate::settlement::SettlementJob;
+use crate::supervise::{every, forever};
 
-/// Runs `job` every `interval` after the previous run finished, first after one interval
-/// (Spring's `@Scheduled(fixedDelay, initialDelay)`).
-pub fn every<F, Fut>(jobs: &mut JoinSet<()>, interval: Duration, mut job: F)
-where
-    F: FnMut() -> Fut + Send + 'static,
-    Fut: Future<Output = ()> + Send,
-{
-    jobs.spawn(async move {
-        loop {
-            tokio::time::sleep(interval).await;
-            job().await;
-        }
-    });
-}
-
-/// Starts the scheduled jobs and the broker listener that `config` switches on.
+/// Starts the scheduled jobs and the broker listener that `config` switches on, each supervised
+/// ([`crate::supervise`]).
 pub fn start_background(config: &Config, app: &Arc<App>, jobs: &mut JoinSet<()>) {
     if config.settlement_enabled {
         let settlement = Arc::new(SettlementJob::new(app.clone()));
-        every(jobs, config.settlement_interval, move || {
+        every(jobs, "settlement", config.settlement_interval, move || {
             let settlement = settlement.clone();
             async move {
                 if let Err(error) = settlement.settle_due().await {
@@ -71,19 +57,24 @@ pub fn start_background(config: &Config, app: &Arc<App>, jobs: &mut JoinSet<()>)
     }
     if config.notifications_retry_enabled {
         let dispatcher = app.dispatcher.clone();
-        every(jobs, config.notifications_retry_interval, move || {
-            let dispatcher = dispatcher.clone();
-            async move {
-                if let Err(error) = dispatcher.dispatch_due().await {
-                    tracing::warn!(error = %error, "Could not dispatch payment results");
+        every(
+            jobs,
+            "payment-result retry",
+            config.notifications_retry_interval,
+            move || {
+                let dispatcher = dispatcher.clone();
+                async move {
+                    if let Err(error) = dispatcher.dispatch_due().await {
+                        tracing::warn!(error = %error, "Could not dispatch payment results");
+                    }
                 }
-            }
-        });
+            },
+        );
     }
     let processor = Arc::new(EventProcessor::new(app.clone()));
     match config.transport {
         Transport::Feed if config.events_enabled => {
-            every(jobs, config.poll_interval, move || {
+            every(jobs, "event feed poll", config.poll_interval, move || {
                 let processor = processor.clone();
                 async move {
                     processor.poll().await;
@@ -92,7 +83,10 @@ pub fn start_background(config: &Config, app: &Arc<App>, jobs: &mut JoinSet<()>)
         }
         Transport::Feed => {}
         Transport::Broker => {
-            jobs.spawn(broker::run(config.broker.clone(), processor));
+            let broker = config.broker.clone();
+            forever(jobs, "event broker listener", move || {
+                broker::run(broker.clone(), processor.clone())
+            });
         }
     }
 }

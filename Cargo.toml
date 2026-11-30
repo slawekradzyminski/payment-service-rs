@@ -32,12 +32,16 @@ opentelemetry_sdk = { version = "0.33", default-features = false, features = ["t
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
 form_urlencoded = "1"
 thiserror = "2"
+# catch_unwind for the background-task supervisor.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tower-http = { version = "0.6", features = ["catch-panic"] }
 
 [dev-dependencies]
+# Paused clocks for the supervisor tests.
+tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 base64 = "0.22"
-futures-util = "0.3"
 # PEM keys sign the test tokens.
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 
