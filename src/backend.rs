@@ -3,6 +3,7 @@
 //! tracing off, the CLIENT span's with it on). A 4xx keeps its status and the backend's
 //! `message`; anything else (no response, 5xx, a rejected service token, an unreadable body) is
 //! 503 "Backend unavailable", with the backend's status kept for the outbox's retry decision.
+//! Every call is capped at the connect plus the read timeout (2 s + 10 s) overall.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -218,9 +219,13 @@ impl BackendClient {
         telemetry: Telemetry,
         metrics: Arc<Metrics>,
     ) -> Self {
+        // The read timeout restarts with every chunk, so a backend that trickles its answer
+        // could hold a call (and the request or job behind it) open indefinitely; the overall
+        // timeout caps a whole call at connect + read.
         let http = reqwest::Client::builder()
             .connect_timeout(connect_timeout)
             .read_timeout(read_timeout)
+            .timeout(connect_timeout + read_timeout)
             .redirect(reqwest::redirect::Policy::none())
             .http1_only()
             .build()
@@ -540,6 +545,44 @@ mod tests {
             (StatusCode::BAD_REQUEST, 499)
         );
         assert_eq!(error.message, "Bad Request");
+    }
+
+    #[tokio::test]
+    async fn a_trickling_answer_is_cut_off_by_the_overall_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = socket.read(&mut request).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n")
+                .await;
+            // One byte every 50 ms never trips the 300 ms read timeout.
+            for _ in 0..100 {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                if socket.write_all(b" ").await.is_err() {
+                    return;
+                }
+            }
+        });
+        let client = BackendClient::new(
+            &format!("http://{address}"),
+            "token",
+            std::time::Duration::from_millis(200),
+            std::time::Duration::from_millis(300),
+            Telemetry::disabled(),
+            Arc::new(Metrics::new()),
+        );
+        let started = Instant::now();
+        let error = client.get_order(1).await.unwrap_err();
+        assert_eq!(error, BackendError::unavailable(0));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

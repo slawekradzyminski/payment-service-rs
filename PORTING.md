@@ -28,7 +28,7 @@ refunds from the backend's commerce events. Port 4004. The backend never calls i
 | `SettlementJob` | `settlement.rs` | |
 | `RefundService`, `CardRefundRequestedHandler`, `EventFeedPoller` | `refunds.rs`, `events.rs` | Poison/transient classification as in `isPoisonEvent` |
 | `EventBrokerConfig`, `EventBrokerListener` | `broker.rs` | AMQP 1.0 instead of the Artemis core protocol (below) |
-| `RestBackendClient`, `BackendErrorMapper` | `backend.rs` | 2 s connect / 10 s read timeout, no redirects, HTTP/1.1 |
+| `RestBackendClient`, `BackendErrorMapper` | `backend.rs` | 2 s connect / 10 s read timeout, plus a 12 s cap on the whole call (a trickling answer cannot hold a call open), no redirects, HTTP/1.1 |
 | (Spring's per-run exception handling) | `supervise.rs` | Panics caught per job run / task and restarted with backoff |
 | `ClockConfig` | `clock.rs` | Microsecond clock, Jackson's `LocalDateTime` format |
 | Flyway | `migrate.rs` | The same four files in `migrations/`, unchanged |
