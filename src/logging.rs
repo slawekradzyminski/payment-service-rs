@@ -4,14 +4,15 @@
 //! `requestId`, `traceId` and `spanId` as fields. The ids come from [`crate::correlation`].
 
 use std::fmt::Write as _;
-use std::io::Write as _;
 
 use serde_json::{Map, Value, json};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
-use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::layer::{Context, Layer};
+use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter};
+use tracing_subscriber::layer::Layer;
 use tracing_subscriber::prelude::*;
+use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{EnvFilter, Registry};
 
 use crate::correlation;
@@ -33,10 +34,14 @@ pub fn init(ecs: bool) {
 /// The layer that writes one console line (plain or ECS) per event to `writer`.
 fn console_layer<S, W>(ecs: bool, writer: W) -> impl Layer<S>
 where
-    S: Subscriber,
+    S: Subscriber + for<'a> LookupSpan<'a>,
     W: for<'a> MakeWriter<'a> + 'static,
 {
-    ConsoleLayer { ecs, writer }
+    tracing_subscriber::fmt::layer()
+        .event_format(ConsoleFormat { ecs })
+        .with_writer(writer)
+        // A failed write to stdout is dropped silently rather than reported on stderr.
+        .log_internal_errors(false)
 }
 
 /// Logs every panic through `tracing` (so it reaches the ECS log with the correlation ids of the
@@ -58,9 +63,8 @@ pub fn install_panic_hook() {
     }));
 }
 
-struct ConsoleLayer<W> {
+struct ConsoleFormat {
     ecs: bool,
-    writer: W,
 }
 
 #[derive(Default)]
@@ -90,12 +94,17 @@ impl Visit for Fields {
     }
 }
 
-impl<S, W> Layer<S> for ConsoleLayer<W>
+impl<S, N> FormatEvent<S, N> for ConsoleFormat
 where
-    S: Subscriber,
-    W: for<'a> MakeWriter<'a> + 'static,
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    N: for<'a> FormatFields<'a> + 'static,
 {
-    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+    fn format_event(
+        &self,
+        _ctx: &FmtContext<'_, S, N>,
+        mut writer: Writer<'_>,
+        event: &Event<'_>,
+    ) -> std::fmt::Result {
         let mut fields = Fields::default();
         event.record(&mut fields);
         let metadata = event.metadata();
@@ -104,8 +113,7 @@ where
         } else {
             plain_line(*metadata.level(), metadata.target(), &fields)
         };
-        let mut out = self.writer.make_writer();
-        let _ = writeln!(out, "{line}");
+        writeln!(writer, "{line}")
     }
 }
 
