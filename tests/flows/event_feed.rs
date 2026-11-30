@@ -167,6 +167,24 @@ async fn a_malformed_event_is_skipped_and_does_not_block_the_feed() {
 }
 
 #[tokio::test]
+async fn an_event_without_an_id_is_skipped_and_does_not_block_the_feed() {
+    let t = TestApp::new().await;
+    let id = captured(&t, 1, "10.00").await;
+    let mut anonymous = refund_event(&uuid(1), &uuid(101), 1, "3");
+    anonymous.as_object_mut().unwrap().remove("id");
+    let skipped = t.backend.publish(anonymous);
+    t.backend
+        .publish(refund_event(&uuid(2), &uuid(102), 1, "5"));
+    assert_eq!(t.poll().await, 2);
+    assert_eq!(payment(&t, &id).await["refundedAmount"].to_string(), "5.00");
+    assert!(t.processor().cursor().await.unwrap() > skipped);
+    assert_eq!(
+        t.scalar_i64("SELECT count(*) FROM processed_events").await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn only_card_refund_events_are_requested_and_the_cursor_skips_other_types() {
     let t = TestApp::new().await;
     t.backend

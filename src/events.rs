@@ -4,8 +4,8 @@
 //!
 //! Feed: each event is handled in one transaction that books the refund, records the event id in
 //! `processed_events` and advances the `event_cursors` row, so a crash never loses or repeats an
-//! event. Only a poison event (a malformed payload or data the database refuses as an integrity
-//! violation) is logged at ERROR and skipped; every other failure stops the poll without moving
+//! event. Only a poison event (a malformed payload, an event without an id, or data the database
+//! refuses as an integrity violation) is logged at ERROR and skipped; every other failure stops the poll without moving
 //! the cursor, and the next poll retries it.
 //!
 //! Broker: the same handler in one transaction, deduplicated by event id only; the cursor is not
@@ -253,9 +253,10 @@ impl EventProcessor {
     }
 
     async fn handle(&self, event: &FeedEvent) -> Result<(), EventError> {
-        let id = event.id.ok_or_else(|| {
-            StoreError::Infrastructure("The given id must not be null".to_owned())
-        })?;
+        // No retry can give the event an id: poison, so the feed moves past it.
+        let id = event
+            .id
+            .ok_or_else(|| EventError::Malformed("Feed event has no id".to_owned()))?;
         let mut tx = self.app.pool.begin().await.map_err(StoreError::from)?;
         let now = self.app.clock.now();
         let cursor = db::locked_cursor(&mut tx, CONSUMER, now).await?;
@@ -284,7 +285,8 @@ impl EventProcessor {
         Ok(())
     }
 
-    /// Records a failed event as processed and moves past it; the failure is only logged.
+    /// Records a failed event as processed (when it has an id to record) and moves past it; the
+    /// failure is only logged.
     async fn skip(&self, event: &FeedEvent, failure: &EventError) -> bool {
         tracing::error!(
             error = %failure,
@@ -294,13 +296,12 @@ impl EventProcessor {
             event.kind.as_deref().unwrap_or("null")
         );
         let result: Result<(), StoreError> = async {
-            let id = event.id.ok_or_else(|| {
-                StoreError::Infrastructure("The given id must not be null".to_owned())
-            })?;
             let mut tx = self.app.pool.begin().await?;
             let now = self.app.clock.now();
             let cursor = db::locked_cursor(&mut tx, CONSUMER, now).await?;
-            if !db::is_processed(&mut tx, id).await? {
+            if let Some(id) = event.id
+                && !db::is_processed(&mut tx, id).await?
+            {
                 db::mark_processed(&mut tx, id, now).await?;
             }
             if event.sequence > cursor {

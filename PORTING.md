@@ -72,6 +72,7 @@ refunds from the backend's commerce events. Port 4004. The backend never calls i
 | The disk-free and ready-time metrics, `Vary` headers of Spring MVC are not sent | Framework internals | None |
 | The migrator takes its own advisory lock, not Flyway's | Flyway's lock id is an implementation detail | Do not start a Java and a Rust instance against an empty schema at the same instant |
 | Panics: a panicking request answers Spring's 500 body; a panicking background job (settlement, result retry, feed poll, broker listener, dispatcher worker) is logged at ERROR and restarted with a backoff of 1 s doubling to 60 s; every panic is logged through the console/ECS logger with its location | A Rust panic would otherwise drop the connection or end the task silently while health stays UP; Spring catches exceptions per request and per scheduled run | None in normal operation; an operator sees `panicked` ERROR lines instead of a silently stopped job |
+| A feed event without an `id` is poison: logged at ERROR and skipped (cursor moves past it, nothing recorded in `processed_events`) | The Java poller fails on Spring Data's null id and retries the event forever, blocking the feed | A backend bug that drops event ids no longer stops refunds |
 | Memory: about 4 MiB RSS against about 96 MiB for the native Java image | | The 160 MiB limit is generous |
 
 ## Verification
