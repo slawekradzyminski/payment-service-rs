@@ -31,6 +31,9 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
         # Integration tests start a disposable PostgreSQL container (Docker is on the runner).
+        # With CI set, a missing Docker fails the run instead of skipping the flow tests.
+        env:
+          CI: "true"
         run: cargo test --locked
       - name: Build runtime image
         run: docker build --tag payment-service-rs:ci .

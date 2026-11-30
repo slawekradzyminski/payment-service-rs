@@ -1,11 +1,13 @@
-//! Flow-test support: a disposable PostgreSQL container (one per test binary, removed when the
-//! process exits), a fresh database per test, the [`FakeBackend`], RS256 access tokens and a
+//! Flow-test support: a disposable PostgreSQL container (the production image, one per test
+//! binary, removed when the process exits; `TEST_DATABASE_URL` points at an existing server
+//! instead), a fresh database per test, the [`FakeBackend`], RS256 access tokens and a
 //! [`MutableClock`]. The scheduled jobs are not started; tests drive settlement, outbox retries
 //! and the feed poller explicitly, as the Java flow tests do.
 
 pub mod backend;
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -53,49 +55,107 @@ struct Database {
 static DATABASE: OnceLock<Database> = OnceLock::new();
 static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// The production PostgreSQL image (awesome-localstack's Compose pin).
+const POSTGRES_IMAGE: &str = "postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55";
+
 /// `TEST_DATABASE_URL` (`postgres://user:password@host:port`), or a PostgreSQL container that a
-/// watcher process removes as soon as this test process exits.
+/// watcher process removes as soon as this test process exits. Without Docker the tests fail
+/// when `CI` is set and are skipped, loudly, otherwise.
 fn database() -> &'static Database {
     DATABASE.get_or_init(|| {
         if let Ok(url) = std::env::var("TEST_DATABASE_URL") {
-            let rest = url.trim_start_matches("postgres://").trim_start_matches("postgresql://");
-            let (credentials, location) = rest.split_once('@').expect("user:password@host:port");
-            let (user, password) = credentials.split_once(':').unwrap_or((credentials, ""));
-            let location = location.split('/').next().unwrap();
-            let (host, port) = location.split_once(':').unwrap_or((location, "5432"));
-            return Database {
-                host: host.into(),
-                port: port.parse().unwrap(),
-                user: user.into(),
-                password: password.into(),
-            };
+            return parse_url(&url);
         }
-        let name = format!("payment-rs-test-{}", std::process::id());
-        let started = Command::new("docker")
-            .args(["run", "-d", "--rm", "--name", &name, "-e", "POSTGRES_PASSWORD=test", "-p", "127.0.0.1::5432"])
-            .arg("postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777")
-            .args(["-c", "max_connections=400", "-c", "fsync=off"])
-            .output()
-            .expect("docker run");
-        assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
-        // Removes the container once this process is gone, however the tests end.
-        Command::new("sh")
-            .arg("-c")
-            .arg(format!(
-                "while kill -0 {} 2>/dev/null; do sleep 1; done; docker rm -f {name} >/dev/null 2>&1"
-            , std::process::id()))
-            .spawn()
-            .expect("watcher");
-        let port = Command::new("docker").args(["port", &name, "5432/tcp"]).output().expect("docker port");
-        let mapping = String::from_utf8(port.stdout).unwrap();
-        let port: u16 = mapping.lines().next().unwrap().rsplit(':').next().unwrap().trim().parse().unwrap();
-        Database {
-            host: "127.0.0.1".into(),
-            port,
-            user: "postgres".into(),
-            password: "test".into(),
+        if !docker_available() {
+            skip_without_docker();
         }
+        start_container()
     })
+}
+
+fn parse_url(url: &str) -> Database {
+    let rest = url
+        .trim_start_matches("postgres://")
+        .trim_start_matches("postgresql://");
+    let (credentials, location) = rest.split_once('@').expect("user:password@host:port");
+    let (user, password) = credentials.split_once(':').unwrap_or((credentials, ""));
+    let location = location.split('/').next().unwrap();
+    let (host, port) = location.split_once(':').unwrap_or((location, "5432"));
+    Database {
+        host: host.into(),
+        port: port.parse().unwrap(),
+        user: user.into(),
+        password: password.into(),
+    }
+}
+
+fn docker_available() -> bool {
+    Command::new("docker")
+        .args(["info", "--format", "{{.ServerVersion}}"])
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// Every flow test needs the database, so without Docker the whole test binary stops here with
+/// success: libtest prints no `test result` line for it, and stderr says why.
+fn skip_without_docker() -> ! {
+    assert!(
+        std::env::var_os("CI").is_none(),
+        "Docker is required for the flow tests in CI (or set TEST_DATABASE_URL)"
+    );
+    // Straight to stderr: libtest captures `eprintln!` inside a test.
+    let _ = writeln!(
+        std::io::stderr(),
+        "\nSKIPPED: the flow tests need Docker (to start {POSTGRES_IMAGE}) or TEST_DATABASE_URL; \
+         none of them ran\n"
+    );
+    std::process::exit(0);
+}
+
+fn start_container() -> Database {
+    let name = format!("payment-service-rs-test-postgres-{}", std::process::id());
+    let started = Command::new("docker")
+        .args(["run", "-d", "--rm", "--name", &name])
+        .args(["-e", "POSTGRES_PASSWORD=test", "-p", "127.0.0.1::5432"])
+        .arg(POSTGRES_IMAGE)
+        .args(["-c", "max_connections=400", "-c", "fsync=off"])
+        .output()
+        .expect("docker run");
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    // Removes the container once this process is gone, however the tests end.
+    Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "while kill -0 {} 2>/dev/null; do sleep 1; done; docker rm -f {name} >/dev/null 2>&1",
+            std::process::id()
+        ))
+        .spawn()
+        .expect("watcher");
+    let port = Command::new("docker")
+        .args(["port", &name, "5432/tcp"])
+        .output()
+        .expect("docker port");
+    let mapping = String::from_utf8(port.stdout).unwrap();
+    let port: u16 = mapping
+        .lines()
+        .next()
+        .unwrap()
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    Database {
+        host: "127.0.0.1".into(),
+        port,
+        user: "postgres".into(),
+        password: "test".into(),
+    }
 }
 
 async fn admin_connection() -> PgConnection {

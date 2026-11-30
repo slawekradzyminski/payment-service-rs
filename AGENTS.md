@@ -24,9 +24,10 @@ cargo test --locked
   use. Only rustup honours that file: Homebrew's `rust` formula ignores it, and an older clippy
   misses lints that fail CI. Check with `cargo clippy --version`
   (`PATH=/opt/homebrew/opt/rustup/bin:$PATH` on a Mac with both installed).
-- `cargo test` starts a disposable PostgreSQL container for the integration tests
-  (`tests/flows/support/mod.rs`); Docker must be running. Set `TEST_DATABASE_URL` to use an existing
-  database instead.
+- `cargo test` starts a disposable PostgreSQL container (the production `postgres:16.14-bookworm`
+  image) for the integration tests (`tests/flows/support/mod.rs`). Set `TEST_DATABASE_URL` to use
+  an existing database instead. Without Docker the flow tests are skipped with a `SKIPPED:` line
+  on stderr, or fail when `CI` is set.
 - Silence a lint only on the item that needs it, with `#[expect(..., reason = "...")]`; keep
   `#[allow]` (with a comment) only where the lint does not fire on every build.
 - When the Dockerfile, runtime configuration or anything on the wire changes, also build the
