@@ -66,3 +66,40 @@ async fn several_due_payments_settle_in_one_run_and_the_delay_is_configurable() 
     assert_eq!(t.settle().await, 3);
     assert_eq!(t.backend.results().len(), 3);
 }
+
+#[tokio::test]
+async fn a_payment_failing_on_the_database_does_not_stop_the_others() {
+    let t = TestApp::with_env(&[("PAYMENT_SETTLEMENT_DELAY", "PT2S")]).await;
+    for order in 1..=3 {
+        t.backend.order(order, "alice", "10.00");
+        t.pay(
+            &client("alice"),
+            order,
+            SETTLES,
+            &format!("key-isolated-{order}"),
+        )
+        .await;
+        // Order 1 settles first.
+        t.advance(TimeDelta::milliseconds(1));
+    }
+    sqlx::query(
+        "CREATE FUNCTION refuse_order_1() RETURNS trigger AS $$ BEGIN IF NEW.order_id = 1 THEN RAISE EXCEPTION 'disk full'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql",
+    )
+    .execute(&t.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER refuse_order_1 BEFORE UPDATE ON payments FOR EACH ROW EXECUTE FUNCTION refuse_order_1()",
+    )
+    .execute(&t.pool)
+    .await
+    .unwrap();
+    t.advance(TimeDelta::seconds(2));
+    assert_eq!(t.settle().await, 2);
+    assert_eq!(t.backend.results().len(), 2);
+    assert_eq!(
+        t.scalar_i64("SELECT count(*) FROM payments WHERE status = 'PROCESSING'")
+            .await,
+        1
+    );
+}

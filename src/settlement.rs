@@ -43,10 +43,12 @@ impl SettlementJob {
         }
     }
 
-    /// Settles every due payment, each in its own transaction; returns how many were settled.
+    /// Settles every due payment, each in its own transaction; returns how many were settled. A
+    /// payment that fails on the database is logged, counted and left for the next run; the
+    /// others are still settled.
     ///
     /// # Errors
-    /// The due payments cannot be read, or a settlement fails on the database.
+    /// The due payments cannot be read.
     pub async fn settle_due(&self) -> Result<usize, StoreError> {
         let _running = self.running.lock().await;
         let due = {
@@ -54,6 +56,7 @@ impl SettlementJob {
             db::due_for_settlement(&mut conn, self.app.clock.now(), BATCH_SIZE).await?
         };
         let mut settled = 0;
+        let mut failed = 0;
         for payment in due {
             let (ids, mut span) = self.app.telemetry.root(
                 SPAN_NAME,
@@ -71,8 +74,20 @@ impl SettlementJob {
                         payment.id
                     );
                 }
-                Err(SettleError::Store(error)) => return Err(error),
+                Err(SettleError::Store(error)) => {
+                    failed += 1;
+                    tracing::error!(
+                        error = %error,
+                        "Payment {} could not be settled; left for the next run",
+                        payment.id
+                    );
+                }
             }
+        }
+        if failed > 0 {
+            tracing::warn!(
+                "Settlement run: {settled} settled, {failed} failed and left for the next run"
+            );
         }
         Ok(settled)
     }
