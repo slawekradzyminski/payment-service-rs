@@ -14,4 +14,4 @@ scripts/parity-check.sh                               # Java and Rust side by si
 ```
 
 Port 4004 · OpenAPI `/v3/api-docs` · Health `/actuator/health` · Metrics `/actuator/prometheus` ·
-container healthcheck `/app/payment-service-rs health`.
+container healthcheck `/app/payment-service-rs health` (alias `healthcheck`).

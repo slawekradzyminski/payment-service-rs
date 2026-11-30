@@ -24,7 +24,8 @@ COPY src ./src
 RUN cargo build --release --locked
 
 # Distroless has no shell: the healthcheck is the binary itself
-# (`payment-service-rs health` probes /actuator/health on the local port).
+# (`payment-service-rs health` probes /actuator/health on the local port; `healthcheck`
+# is the same probe under the name the other Rust services use).
 FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=build /app/target/release/payment-service-rs /app/payment-service-rs
 EXPOSE 4004

@@ -1,7 +1,8 @@
 //! Entry point. Arguments are ignored, so the Compose files' `command: ["-Xmx64m"]` (a JVM
-//! heap flag for the Java image) does no harm. `payment-service-rs health` probes the local
+//! heap flag for the Java image) does no harm. `payment-service-rs healthcheck` probes the local
 //! `/actuator/health` and exits 0 when it answers 200: distroless has no shell for the
-//! Compose healthcheck's `bash` probe.
+//! Compose healthcheck's `bash` probe. `health` is an alias, kept because the production
+//! Compose file and the image's `HEALTHCHECK` call it.
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -13,7 +14,10 @@ use payment_service_rs::telemetry::{Telemetry, TelemetryProvider};
 use payment_service_rs::{db, http, logging, migrate, start_background};
 
 fn main() -> ExitCode {
-    if std::env::args().nth(1).as_deref() == Some("health") {
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("healthcheck" | "health")
+    ) {
         return health_probe();
     }
     let config = match Config::from_env() {
