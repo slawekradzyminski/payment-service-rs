@@ -8,7 +8,7 @@
 
 use std::future::Future;
 
-use rand::RngCore;
+use rand::Rng as _;
 
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
 pub const TRACEPARENT_HEADER: &str = "traceparent";
