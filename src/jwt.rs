@@ -1,7 +1,7 @@
 //! Validates the backend's RS256 access tokens with the public keys from its JWKS
 //! (`/internal/v1/jwks.json`); this service holds no signing secret. Keys are cached by `kid`;
-//! an unknown `kid` refetches them at most once per `JWT_JWKS_REFRESH_INTERVAL`, so forged kids
-//! cannot flood the backend. Concurrent requests with a kid not cached yet wait for the one
+//! an unknown `kid` refetches them at most once per `JWT_JWKS_REFRESH_INTERVAL` after a successful
+//! fetch, so forged kids cannot flood the backend; a failed fetch is retried by the next request. Concurrent requests with a kid not cached yet wait for the one
 //! refetch, and a refetch swaps the whole cache at once. Only RS256 is accepted, which also
 //! rules out HMAC key-confusion tokens. Roles come from the `auth` claim
 //! (`[{"authority": "ROLE_..."}]`, plain strings accepted too). Every token must carry `exp`.
@@ -52,7 +52,7 @@ pub struct TokenValidator {
     backend: BackendClient,
     refresh_interval: Duration,
     keys: RwLock<Arc<HashMap<String, DecodingKey>>>,
-    /// When the keys were last fetched; also serialises the refetch.
+    /// When the keys were last fetched successfully; also serialises the refetch.
     last_refresh: Mutex<Option<Instant>>,
 }
 
@@ -138,12 +138,15 @@ impl TokenValidator {
         if last_refresh.is_some_and(|at| now < at + self.refresh_interval) {
             return Ok(None);
         }
-        *last_refresh = Some(now);
+        // Only an answered fetch starts the interval: after a failed one (503 to this caller)
+        // the next request tries again, instead of rejecting valid tokens as 401 until the
+        // interval ends. The lock keeps it to one fetch at a time.
         let jwks = self
             .backend
             .jwks()
             .await
             .map_err(|error| Rejection::Backend(error.into()))?;
+        *last_refresh = Some(now);
         let mut fresh = HashMap::new();
         for jwk in jwks {
             let Some(id) = jwk.kid.clone() else { continue };

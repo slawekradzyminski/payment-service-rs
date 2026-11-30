@@ -75,6 +75,7 @@ refunds from the backend's commerce events. Port 4004. The backend never calls i
 | A feed event without an `id` is poison: logged at ERROR and skipped (cursor moves past it, nothing recorded in `processed_events`) | The Java poller fails on Spring Data's null id and retries the event forever, blocking the feed | A backend bug that drops event ids no longer stops refunds |
 | A settlement run continues past a payment that fails on the database (logged at ERROR, left for the next run) | In the Java job the first such failure ends the run, so one broken row delays every later payment | Due payments behind a failing one settle on time |
 | An access token without `exp` is refused with 401 `Invalid or expired token` | jjwt in the Java service accepts it, so a leaked token without `exp` would never expire; both backends (Java and Rust) always issue `exp` | None for real tokens; `scripts/parity-check.sh` lists "token without exp" as an allowed difference |
+| A failed JWKS fetch does not start the refresh interval: the next request with an uncached `kid` fetches again | When the fetch fails, the Java locator still counts it as a refresh, so valid tokens are 401 for up to `JWT_JWKS_REFRESH_INTERVAL` after a backend blip | Fewer spurious 401s after a backend restart; fetches stay one at a time |
 | Memory: about 4 MiB RSS against about 96 MiB for the native Java image | | The 160 MiB limit is generous |
 
 ## Verification

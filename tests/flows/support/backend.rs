@@ -57,6 +57,7 @@ struct Inner {
     events: Vec<Value>,
     feed_down: bool,
     order_lookups_down: bool,
+    jwks_down: bool,
     calls: Vec<Call>,
     jwks: Value,
 }
@@ -142,6 +143,10 @@ impl FakeBackend {
         self.with(|inner| inner.feed_down = down);
     }
 
+    pub fn set_jwks_down(&self, down: bool) {
+        self.with(|inner| inner.jwks_down = down);
+    }
+
     pub fn set_order_lookups_down(&self, down: bool) {
         self.with(|inner| inner.order_lookups_down = down);
     }
@@ -207,14 +212,18 @@ fn answer(status: u16, body: &Value) -> Response {
 
 async fn jwks_handler(State(inner): State<Shared>, headers: HeaderMap) -> Response {
     let mut inner = inner.lock().unwrap();
+    let down = inner.jwks_down;
     record(
         &mut inner,
         "GET",
         "/internal/v1/jwks.json".into(),
         &headers,
         "",
-        200,
+        if down { 503 } else { 200 },
     );
+    if down {
+        return answer(503, &json!({"message": "down"}));
+    }
     answer(200, &inner.jwks.clone())
 }
 

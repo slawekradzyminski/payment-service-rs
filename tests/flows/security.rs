@@ -146,6 +146,19 @@ async fn a_rotated_backend_key_is_fetched_on_first_use_and_unknown_kids_are_thro
 }
 
 #[tokio::test]
+async fn a_failed_key_fetch_is_retried_by_the_next_request() {
+    let t = TestApp::with_env(&[("JWT_JWKS_REFRESH_INTERVAL", "10m")]).await;
+    t.backend.set_jwks_down(true);
+    assert_eq!(admin_list(&t, &admin()).await.status, 503);
+    t.backend.set_jwks_down(false);
+    assert_eq!(
+        admin_list(&t, &admin()).await.status,
+        200,
+        "the failed fetch does not count as a refresh"
+    );
+}
+
+#[tokio::test]
 async fn concurrent_first_requests_all_wait_for_the_one_refetch() {
     let t = std::sync::Arc::new(TestApp::new().await);
     let calls = futures_util::future::join_all((0..8).map(|_| {
