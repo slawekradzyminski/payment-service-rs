@@ -404,4 +404,143 @@ mod tests {
         );
         assert_eq!(decide(&on, SpanKind::Client), SamplingDecision::Drop);
     }
+
+    const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const PARENT: &str = "00f067aa0ba902b7";
+
+    /// Tracing on, without an exporter: spans get real ids and sampling decisions.
+    fn traced(probability: f64) -> Telemetry {
+        let provider = SdkTracerProvider::builder()
+            .with_sampler(SwitchableSampler::new(true, probability))
+            .build();
+        Telemetry::with_provider(provider).0
+    }
+
+    #[test]
+    fn enabled_reports_whether_a_tracer_is_set() {
+        assert!(!Telemetry::disabled().enabled());
+        assert!(traced(1.0).enabled());
+        assert_eq!(
+            format!("{:?}", Telemetry::disabled()),
+            "Telemetry { enabled: false }"
+        );
+    }
+
+    #[test]
+    fn a_server_span_continues_the_incoming_trace_and_its_sampling() {
+        let telemetry = traced(1.0);
+        let (ids, _span) = telemetry
+            .server("http get", Some(&format!("00-{TRACE}-{PARENT}-01")))
+            .unwrap();
+        assert_eq!(ids.trace_id.as_deref(), Some(TRACE));
+        assert_ne!(ids.span_id.as_deref(), Some(PARENT));
+        assert!(valid_span_id_of(&ids));
+        assert_eq!((ids.request_id, ids.sampled), (None, Some(true)));
+        let (unsampled, _span) = telemetry
+            .server("http get", Some(&format!("00-{TRACE}-{PARENT}-00")))
+            .unwrap();
+        assert_eq!(unsampled.trace_id.as_deref(), Some(TRACE));
+        assert_eq!(unsampled.sampled, Some(false));
+    }
+
+    #[test]
+    fn a_server_span_without_a_valid_parent_starts_a_new_trace() {
+        let telemetry = traced(1.0);
+        for incoming in [None, Some("garbage")] {
+            let (ids, _span) = telemetry.server("http get", incoming).unwrap();
+            assert!(correlation::valid_trace_id(ids.trace_id.as_deref()).is_some());
+            assert_ne!(ids.trace_id.as_deref(), Some(TRACE));
+            assert_eq!(ids.sampled, Some(true));
+        }
+        let (never, _span) = traced(0.0).server("http get", None).unwrap();
+        assert_eq!(never.sampled, Some(false));
+        assert!(Telemetry::disabled().server("http get", None).is_none());
+    }
+
+    #[test]
+    fn a_client_span_sends_its_own_id_under_the_callers_trace() {
+        let telemetry = traced(1.0);
+        let (caller, _span) = telemetry
+            .server("http post", Some(&format!("00-{TRACE}-{PARENT}-01")))
+            .unwrap();
+        let (_client, header) = telemetry.client("http get", &caller).unwrap();
+        let parsed = correlation::parse_traceparent(Some(&header)).unwrap();
+        assert_eq!(parsed.trace_id, TRACE);
+        assert_ne!(Some(parsed.parent_id), caller.span_id);
+        assert_eq!(parsed.flags, "01");
+    }
+
+    #[test]
+    fn a_client_call_outside_traced_work_is_not_sampled() {
+        let telemetry = traced(1.0);
+        let untraced = Correlation::open(Some("r".into()), Some(TRACE.into()));
+        let (_client, header) = telemetry.client("http get", &untraced).unwrap();
+        let parsed = correlation::parse_traceparent(Some(&header)).unwrap();
+        assert_eq!(parsed.flags, "00");
+        assert_ne!(parsed.trace_id, TRACE);
+    }
+
+    #[test]
+    fn a_child_keeps_the_remote_trace_even_without_a_parent_span() {
+        let telemetry = traced(0.0);
+        let (ids, _span) = telemetry.child(
+            "process card-refund.requested",
+            Kind::Consumer,
+            Some("req".into()),
+            Some(TRACE.into()),
+            None,
+        );
+        assert_eq!(ids.trace_id.as_deref(), Some(TRACE));
+        assert_eq!(ids.request_id.as_deref(), Some("req"));
+        // A remote parent counts as sampled, whatever the probability for new traces.
+        assert_eq!(ids.sampled, Some(true));
+        let (fresh, _span) = telemetry.child("x", Kind::Internal, None, None, None);
+        assert_ne!(fresh.trace_id.as_deref(), Some(TRACE));
+        assert_eq!(fresh.sampled, Some(false));
+    }
+
+    #[test]
+    fn a_root_span_starts_a_new_trace_with_tracing_on() {
+        let telemetry = traced(1.0);
+        let (ids, _span) = telemetry.root(
+            "settle payment",
+            Some("req".into()),
+            Some(&format!("00-{TRACE}-{PARENT}-01")),
+        );
+        assert_ne!(ids.trace_id.as_deref(), Some(TRACE));
+        assert_eq!(ids.request_id.as_deref(), Some("req"));
+        assert_eq!(ids.sampled, Some(true));
+        let (off, _span) = Telemetry::disabled().root("settle payment", None, Some("bogus"));
+        assert_eq!(off.trace_id, None);
+    }
+
+    #[test]
+    fn span_guards_without_a_span_ignore_everything() {
+        let mut guard = SpanGuard::none();
+        guard.tag("k", 1).tag("l", "v");
+        guard.error(&"boom");
+        guard.rename("renamed".into());
+        drop(guard);
+        let (_ids, mut span) = traced(1.0).root("x", None, None);
+        span.tag("k", 1);
+        span.error(&"boom");
+        span.rename("y".into());
+    }
+
+    #[test]
+    fn span_kinds_map_one_to_one() {
+        for (kind, expected) in [
+            (Kind::Internal, SpanKind::Internal),
+            (Kind::Server, SpanKind::Server),
+            (Kind::Client, SpanKind::Client),
+            (Kind::Producer, SpanKind::Producer),
+            (Kind::Consumer, SpanKind::Consumer),
+        ] {
+            assert_eq!(SpanKind::from(kind), expected);
+        }
+    }
+
+    fn valid_span_id_of(ids: &Correlation) -> bool {
+        correlation::valid_span_id(ids.span_id.as_deref()).is_some()
+    }
 }

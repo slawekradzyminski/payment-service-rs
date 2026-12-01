@@ -596,4 +596,166 @@ mod tests {
             assert!(!is_public(path), "{path}");
         }
     }
+
+    fn principal(roles: &[&str]) -> Principal {
+        Principal {
+            username: "u".into(),
+            roles: roles.iter().map(|role| (*role).to_owned()).collect(),
+        }
+    }
+
+    async fn json_body(response: Response) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[test]
+    fn method_security_needs_one_of_the_roles() {
+        let forbidden = ApiError::new(StatusCode::FORBIDDEN, "Access denied");
+        assert_eq!(
+            require(&Caller(None), &[ROLE_CLIENT]).unwrap_err(),
+            forbidden
+        );
+        assert_eq!(
+            require(&Caller(Some(principal(&[ROLE_CLIENT]))), &[ROLE_ADMIN]).unwrap_err(),
+            forbidden
+        );
+        assert_eq!(
+            require(
+                &Caller(Some(principal(&[ROLE_ADMIN]))),
+                &[ROLE_CLIENT, ROLE_ADMIN]
+            )
+            .unwrap(),
+            principal(&[ROLE_ADMIN])
+        );
+    }
+
+    #[test]
+    fn security_headers_are_added_and_an_explicit_cache_control_is_kept() {
+        let mut fresh = HeaderMap::new();
+        security_headers(&mut fresh);
+        assert_eq!(fresh["x-content-type-options"], "nosniff");
+        assert_eq!(fresh["x-xss-protection"], "0");
+        assert_eq!(fresh["x-frame-options"], "DENY");
+        assert_eq!(
+            fresh[header::CACHE_CONTROL],
+            "no-cache, no-store, max-age=0, must-revalidate"
+        );
+        assert_eq!(fresh[header::PRAGMA], "no-cache");
+        assert_eq!(fresh[header::EXPIRES], "0");
+        let mut cached = headers(&[("cache-control", "max-age=60")]);
+        security_headers(&mut cached);
+        assert_eq!(cached[header::CACHE_CONTROL], "max-age=60");
+        assert!(!cached.contains_key(header::PRAGMA));
+        assert!(!cached.contains_key(header::EXPIRES));
+    }
+
+    #[tokio::test]
+    async fn security_filter_errors_carry_a_charset() {
+        let response = filter_error(ApiError::new(StatusCode::UNAUTHORIZED, "Unauthorized"));
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/json;charset=UTF-8"
+        );
+        assert_eq!(
+            json_body(response).await,
+            json!({"message": "Unauthorized"})
+        );
+    }
+
+    #[tokio::test]
+    async fn spring_error_bodies_name_status_reason_and_path() {
+        let response = spring_error(&StatusCode::NOT_FOUND.into_response(), "/nope");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = json_body(response).await;
+        assert_eq!(
+            (&body["status"], &body["error"], &body["path"]),
+            (&json!(404), &json!("Not Found"), &json!("/nope"))
+        );
+        let timestamp = body["timestamp"].as_str().unwrap();
+        assert!(
+            timestamp.len() == 24 && timestamp.ends_with('Z'),
+            "{timestamp}"
+        );
+    }
+
+    #[test]
+    fn a_405_lists_its_methods_without_head_and_a_415_keeps_accept() {
+        let mut not_allowed = StatusCode::METHOD_NOT_ALLOWED.into_response();
+        not_allowed
+            .headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static("GET,HEAD, POST"));
+        let rendered = spring_error(&not_allowed, "/api/v1/payments");
+        assert_eq!(rendered.headers()[header::ALLOW], "GET,POST");
+        let unsupported = ApiError::UnsupportedMediaType.into_response();
+        let rendered = spring_error(&unsupported, "/api/v1/payments");
+        assert_eq!(
+            rendered.headers()[header::ACCEPT],
+            "application/json, application/yaml, application/*+json"
+        );
+        assert!(!rendered.headers().contains_key(header::ALLOW));
+    }
+
+    #[test]
+    fn without_host_headers_the_local_url_is_advertised() {
+        assert_eq!(server_base_url(&HeaderMap::new()), "http://localhost:4004");
+        assert_eq!(
+            server_base_url(&headers(&[("x-forwarded-host", " "), ("host", "svc:4004")])),
+            "http://svc:4004"
+        );
+    }
+
+    #[test]
+    fn the_forwarded_port_applies_only_when_the_host_has_none() {
+        assert_eq!(
+            server_base_url(&headers(&[
+                ("x-forwarded-host", "example.test"),
+                ("x-forwarded-port", "8443"),
+                ("x-forwarded-proto", "https"),
+            ])),
+            "https://example.test:8443"
+        );
+        assert_eq!(
+            server_base_url(&headers(&[
+                ("x-forwarded-host", "example.test:9000"),
+                ("x-forwarded-port", "8443"),
+            ])),
+            "http://example.test:9000"
+        );
+        assert_eq!(
+            server_base_url(&headers(&[
+                ("host", "example.test:443"),
+                ("x-forwarded-proto", "https")
+            ])),
+            "https://example.test"
+        );
+        // 443 is only the default for https.
+        assert_eq!(
+            server_base_url(&headers(&[("host", "example.test:443")])),
+            "http://example.test:443"
+        );
+        assert_eq!(
+            server_base_url(&headers(&[("host", "example.test:")])),
+            "http://example.test"
+        );
+        assert_eq!(
+            server_base_url(&headers(&[("host", "[::1]:80")])),
+            "http://[::1]"
+        );
+    }
+
+    #[test]
+    #[ignore = "possible bug: a comma-separated X-Forwarded-Host (several proxies) is used whole instead of its first value"]
+    fn a_proxy_chain_advertises_the_first_forwarded_host() {
+        assert_eq!(
+            server_base_url(&headers(&[
+                ("x-forwarded-host", "public.example, internal:8081"),
+                ("x-forwarded-proto", "https"),
+            ])),
+            "https://public.example"
+        );
+    }
 }

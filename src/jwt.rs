@@ -234,4 +234,117 @@ mod tests {
         assert!(admin.is_admin() && !client.is_admin());
         assert!(client.has_any_role(&[ROLE_CLIENT, ROLE_ADMIN]));
     }
+
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    /// A validator whose backend is a closed local port: any key fetch fails at once.
+    fn offline_validator() -> TokenValidator {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let backend = BackendClient::new(
+            &format!("http://{address}"),
+            "t",
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            crate::telemetry::Telemetry::disabled(),
+            std::sync::Arc::new(crate::metrics::Metrics::new()),
+        );
+        TokenValidator::new(backend, Duration::from_secs(3600))
+    }
+
+    fn token(header: &Value) -> String {
+        let part = |value: &Value| URL_SAFE_NO_PAD.encode(value.to_string());
+        format!(
+            "{}.{}.{}",
+            part(header),
+            part(&json!({"sub": "client", "auth": ["ROLE_CLIENT"], "exp": 4_000_000_000_u64})),
+            URL_SAFE_NO_PAD.encode(b"signature")
+        )
+    }
+
+    fn unauthorized() -> ApiError {
+        ApiError::new(StatusCode::UNAUTHORIZED, INVALID_TOKEN)
+    }
+
+    #[tokio::test]
+    async fn tokens_that_are_not_rs256_with_a_kid_are_refused_without_a_key_fetch() {
+        let validator = offline_validator();
+        for bad in [
+            String::new(),
+            "not-a-jwt".to_owned(),
+            "a.b.c".to_owned(),
+            token(&json!({"alg": "HS256", "kid": "k1"})),
+            token(&json!({"alg": "none", "kid": "k1"})),
+            token(&json!({"alg": "RS512", "kid": "k1"})),
+            token(&json!({"alg": "RS256"})),
+            token(&json!({"alg": "RS256", "kid": "  "})),
+        ] {
+            assert_eq!(
+                validator.authenticate(&bad).await.unwrap_err(),
+                unauthorized(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_kid_with_the_backend_down_is_503_on_every_attempt() {
+        let validator = offline_validator();
+        let rs256 = token(&json!({"alg": "RS256", "kid": "k1"}));
+        for _ in 0..2 {
+            // A failed fetch does not start the refresh interval, so the next request retries.
+            assert_eq!(
+                validator.authenticate(&rs256).await.unwrap_err(),
+                ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Backend unavailable")
+            );
+        }
+    }
+
+    #[test]
+    fn roles_ignore_non_strings_and_non_arrays() {
+        assert_eq!(roles(Some(&json!([]))), Vec::<String>::new());
+        assert_eq!(
+            roles(Some(&json!({"authority": "ROLE_ADMIN"}))),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            roles(Some(&json!([null, 1, true, ["ROLE_ADMIN"]]))),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            roles(Some(&json!([{"role": "ROLE_ADMIN"}]))),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            roles(Some(&json!(["role_admin", "ROLE"]))),
+            Vec::<String>::new()
+        );
+        assert_eq!(roles(Some(&json!(["ROLE_"]))), vec!["ROLE_"]);
+    }
+
+    #[test]
+    fn a_principal_without_roles_matches_nothing() {
+        let nobody = Principal {
+            username: "n".into(),
+            roles: Vec::new(),
+        };
+        assert!(!nobody.is_admin());
+        assert!(!nobody.has_any_role(&[ROLE_CLIENT, ROLE_ADMIN]));
+        let client = Principal {
+            username: "c".into(),
+            roles: vec![ROLE_CLIENT.into()],
+        };
+        assert!(!client.has_any_role(&[ROLE_ADMIN]));
+        assert!(!client.has_any_role(&[]));
+    }
+
+    #[test]
+    fn only_the_exact_bearer_prefix_is_stripped() {
+        assert_eq!(extract_token(Some("Bearer  abc")), Some(" abc"));
+        assert_eq!(extract_token(Some("Bearer")), None);
+        assert_eq!(extract_token(Some(" Bearer abc")), None);
+        assert_eq!(extract_token(Some("")), None);
+    }
 }
