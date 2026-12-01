@@ -395,4 +395,176 @@ pub(crate) mod tests {
             deadline
         ));
     }
+
+    #[test]
+    fn a_three_ds_payment_can_be_captured_or_failed() {
+        let mut approved = payment(PaymentStatus::RequiresAction, "5.00");
+        capture(&mut approved, now()).unwrap();
+        assert_eq!(approved.status(), PaymentStatus::Captured);
+        assert_eq!(approved.updated_at(), now());
+        let mut refused = payment(PaymentStatus::RequiresAction, "5.00");
+        fail(
+            &mut refused,
+            "THREE_DS_FAILED",
+            "3-D Secure authentication failed",
+            now(),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                refused.status(),
+                refused.failure_code(),
+                refused.failure_message(),
+                refused.settle_at(),
+                refused.settlement(),
+                refused.updated_at()
+            ),
+            (
+                PaymentStatus::Failed,
+                Some("THREE_DS_FAILED"),
+                Some("3-D Secure authentication failed"),
+                None,
+                None,
+                now()
+            )
+        );
+    }
+
+    #[test]
+    fn only_pending_payments_can_be_captured_or_failed() {
+        for status in [
+            PaymentStatus::Captured,
+            PaymentStatus::Failed,
+            PaymentStatus::PartiallyRefunded,
+            PaymentStatus::Refunded,
+            PaymentStatus::Voided,
+        ] {
+            let mut p = payment(status, "5.00");
+            let before = p.clone();
+            assert_eq!(
+                capture(&mut p, now()),
+                Err(TransitionError::NotAllowedFrom(status))
+            );
+            assert_eq!(
+                fail(&mut p, "X", "x", now()),
+                Err(TransitionError::NotAllowedFrom(status))
+            );
+            assert_eq!(p, before, "{status}");
+        }
+    }
+
+    #[test]
+    fn refund_amounts_are_rounded_half_up_to_cents_first() {
+        let mut p = payment(PaymentStatus::Captured, "10.00");
+        assert_eq!(
+            refund(&mut p, d("0.005"), now()).unwrap(),
+            PaymentStatus::PartiallyRefunded
+        );
+        assert_eq!(p.refunded_amount().to_string(), "0.01");
+        assert_eq!(refundable(&p).to_string(), "9.99");
+        assert_eq!(p.updated_at(), now());
+    }
+
+    #[test]
+    fn refunds_need_captured_money() {
+        for status in [
+            PaymentStatus::RequiresAction,
+            PaymentStatus::Processing,
+            PaymentStatus::Failed,
+            PaymentStatus::Voided,
+        ] {
+            let mut p = payment(status, "5.00");
+            assert_eq!(
+                refund(&mut p, d("1"), now()),
+                Err(TransitionError::RefundExceedsRefundable)
+            );
+            assert_eq!(p.status(), status);
+        }
+    }
+
+    #[test]
+    fn a_partially_refunded_payment_refunds_the_rest() {
+        let mut p = payment(PaymentStatus::Captured, "0.03");
+        for expected in [
+            PaymentStatus::PartiallyRefunded,
+            PaymentStatus::PartiallyRefunded,
+            PaymentStatus::Refunded,
+        ] {
+            assert_eq!(refund(&mut p, d("0.01"), now()).unwrap(), expected);
+        }
+        assert_eq!(p.refunded_amount().to_string(), "0.03");
+    }
+
+    #[test]
+    fn a_fully_refunded_payment_cannot_be_voided() {
+        let mut p = payment(PaymentStatus::Captured, "5.00");
+        refund(&mut p, d("5"), now()).unwrap();
+        assert!(!void_capture(&mut p, VOIDED_NOT_PAYABLE, now()));
+        assert_eq!(p.status(), PaymentStatus::Refunded);
+    }
+
+    #[test]
+    fn voiding_a_capture_returns_the_whole_amount() {
+        let mut p = payment(PaymentStatus::Captured, "7.25");
+        assert!(void_capture(&mut p, "rejected", now()));
+        assert_eq!(p.status(), PaymentStatus::Voided);
+        assert_eq!(p.refunded_amount().to_string(), "7.25");
+        assert_eq!(p.failure_message(), Some("rejected"));
+        assert_eq!(p.updated_at(), now());
+        assert_eq!(refundable(&p).to_string(), "0.00");
+        assert!(!void_capture(&mut p, "again", now()));
+        for status in [PaymentStatus::RequiresAction, PaymentStatus::Processing] {
+            assert!(!void_capture(&mut payment(status, "1.00"), "x", now()));
+        }
+    }
+
+    #[test]
+    fn open_starts_captured_or_awaiting_three_ds() {
+        let new = NewPayment {
+            id: Uuid::nil(),
+            order_id: 1,
+            username: "u".into(),
+            amount: d("1.00"),
+            currency: "USD".into(),
+            card_brand: CardBrand::Amex,
+            card_last4: "0005".into(),
+            correlation_request_id: Some("req".into()),
+            traceparent: Some("tp".into()),
+        };
+        let captured = open(new.clone(), Start::Captured, now());
+        assert_eq!(
+            (
+                captured.status(),
+                captured.settlement(),
+                captured.settle_at(),
+                captured.failure_code()
+            ),
+            (PaymentStatus::Captured, None, None, None)
+        );
+        assert_eq!(captured.correlation_request_id.as_deref(), Some("req"));
+        assert_eq!(captured.traceparent.as_deref(), Some("tp"));
+        let deadline = now() + chrono::TimeDelta::minutes(15);
+        let waiting = open(new, Start::RequiresAction { deadline }, now());
+        assert_eq!(
+            (waiting.status(), waiting.settlement(), waiting.settle_at()),
+            (PaymentStatus::RequiresAction, None, Some(deadline))
+        );
+        assert!(!is_three_ds_expired(&waiting, now()));
+        assert!(is_three_ds_expired(&waiting, deadline));
+    }
+
+    #[test]
+    fn a_challenge_without_a_deadline_never_expires() {
+        let mut p = payment(PaymentStatus::RequiresAction, "1.00");
+        p.settle_at = None;
+        assert!(!is_three_ds_expired(&p, NaiveDateTime::MAX));
+    }
+
+    #[test]
+    fn failed_and_voided_payments_do_not_block_a_new_one() {
+        assert!(!BLOCKING.contains(&PaymentStatus::Failed));
+        assert!(!BLOCKING.contains(&PaymentStatus::Voided));
+        assert_eq!(BLOCKING.len() + 2, PaymentStatus::ALL.len());
+        assert!(CAPTURED_STATES.iter().all(|s| BLOCKING.contains(s)));
+    }
 }

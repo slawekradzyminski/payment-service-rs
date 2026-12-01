@@ -195,4 +195,88 @@ mod tests {
         );
         assert_eq!(decimal(Some(&json!("x"))), Err(TypeError));
     }
+
+    fn raw(text: &str) -> Value {
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn integer_strings_take_one_optional_plus_sign() {
+        assert_eq!(long(Some(&json!("+5"))), Ok(Some(5)));
+        assert_eq!(long(Some(&json!(" -0 "))), Ok(Some(0)));
+        assert_eq!(long(Some(&json!("1e2"))), Err(TypeError));
+        assert_eq!(long(Some(&json!("0x10"))), Err(TypeError));
+        assert_eq!(long(Some(&json!("   "))), Ok(None));
+    }
+
+    #[test]
+    #[ignore = "possible bug: a doubled sign (\"++5\") binds as 5; str::parse accepts the sign left after strip_prefix"]
+    fn a_doubled_plus_sign_is_a_type_error() {
+        assert_eq!(long(Some(&json!("++5"))), Err(TypeError));
+        assert_eq!(long(Some(&json!("+-5"))), Err(TypeError));
+    }
+
+    #[test]
+    fn integer_numbers_cover_exponents_and_the_64_bit_range() {
+        assert_eq!(long(Some(&raw("1e2"))), Ok(Some(100)));
+        assert_eq!(long(Some(&raw("1.9E1"))), Ok(Some(19)));
+        assert_eq!(long(Some(&raw("9223372036854775807"))), Ok(Some(i64::MAX)));
+        assert_eq!(long(Some(&raw("-9223372036854775808"))), Ok(Some(i64::MIN)));
+        assert_eq!(long(Some(&raw("9223372036854775808"))), Err(TypeError));
+        assert_eq!(long(Some(&raw("1e30"))), Err(TypeError));
+        assert_eq!(long(Some(&raw("-0.9"))), Ok(Some(0)));
+        assert_eq!(long(Some(&json!([1]))), Err(TypeError));
+    }
+
+    #[test]
+    fn int_keeps_the_32_bit_range() {
+        assert_eq!(int(Some(&json!(i32::MAX))), Ok(Some(i32::MAX)));
+        assert_eq!(int(Some(&json!(i32::MIN))), Ok(Some(i32::MIN)));
+        assert_eq!(int(Some(&json!(-2_147_483_649_i64))), Err(TypeError));
+        assert_eq!(int(Some(&json!("12"))), Ok(Some(12)));
+        assert_eq!(int(None), Ok(None));
+    }
+
+    #[test]
+    fn strings_keep_text_and_number_spelling() {
+        assert_eq!(string(Some(&json!(""))), Ok(Some(String::new())));
+        assert_eq!(string(Some(&json!(" x "))), Ok(Some(" x ".into())));
+        assert_eq!(string(Some(&raw("1.50"))), Ok(Some("1.50".into())));
+        assert_eq!(string(Some(&json!({"a": 1}))), Err(TypeError));
+        assert_eq!(string(Some(&Value::Null)), Ok(None));
+    }
+
+    #[test]
+    fn decimals_accept_text_and_refuse_other_types() {
+        let text = |value: &Value| decimal(Some(value)).unwrap().unwrap().to_string();
+        assert_eq!(text(&json!(" 1.5 ")), "1.5");
+        assert_eq!(text(&json!("1E-2")), "0.01");
+        assert_eq!(text(&json!("-0.00")), "0.00");
+        assert_eq!(text(&raw("100")), "100");
+        assert_eq!(decimal(Some(&json!(""))), Ok(None));
+        assert_eq!(decimal(None), Ok(None));
+        assert_eq!(decimal(Some(&json!(true))), Err(TypeError));
+        assert_eq!(decimal(Some(&json!([]))), Err(TypeError));
+        assert_eq!(decimal(Some(&json!("1,5"))), Err(TypeError));
+        assert_eq!(parse_decimal(""), Err(TypeError));
+        assert_eq!(parse_decimal("NaN"), Err(TypeError));
+    }
+
+    #[test]
+    fn java_uuid_masks_wide_groups_and_refuses_bad_input() {
+        // Java masks each group to its width: a nine-digit first group loses its top digit.
+        assert_eq!(
+            java_uuid("100000001-0-0-0-0").unwrap().to_string(),
+            "00000001-0000-0000-0000-000000000000"
+        );
+        assert_eq!(
+            java_uuid("0-10001-0-0-0").unwrap().to_string(),
+            "00000000-0001-0000-0000-000000000000"
+        );
+        assert_eq!(java_uuid("0-0-0-0-12345678901234567"), None);
+        assert_eq!(java_uuid(""), None);
+        assert_eq!(java_uuid("+1-2-3-4-5"), None);
+        assert_eq!(java_uuid("1-2-3-4- 5"), None);
+        assert_eq!(java_uuid("1-2-3-4-é"), None);
+    }
 }
