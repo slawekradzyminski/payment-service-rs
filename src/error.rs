@@ -205,4 +205,168 @@ mod tests {
             assert!(!error.is_transient(), "{status}");
         }
     }
+
+    async fn body(response: Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[test]
+    fn every_variant_has_its_status() {
+        assert_eq!(
+            ApiError::new(StatusCode::CONFLICT, "x").status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            ApiError::Fields(BTreeMap::new()).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            ApiError::internal().status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            ApiError::UnsupportedMediaType.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        assert_eq!(
+            ApiError::MethodNotAllowed("GET").status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+    }
+
+    #[tokio::test]
+    async fn a_message_error_is_an_error_dto() {
+        let response = ApiError::new(StatusCode::NOT_FOUND, "Payment not found").into_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(response.extensions().get::<SpringErrorMarker>().is_none());
+        assert_eq!(
+            body(response).await,
+            serde_json::json!({"message": "Payment not found"})
+        );
+    }
+
+    #[tokio::test]
+    async fn field_errors_are_a_sorted_map() {
+        let fields = BTreeMap::from([
+            ("orderId".to_owned(), "Order id is required".to_owned()),
+            ("card.cvc".to_owned(), "CVC is required".to_owned()),
+        ]);
+        let response = ApiError::Fields(fields).into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&bytes).unwrap(),
+            r#"{"card.cvc":"CVC is required","orderId":"Order id is required"}"#
+        );
+    }
+
+    #[test]
+    fn spring_errors_are_marked_for_the_pipeline_with_their_headers() {
+        let response = ApiError::internal().into_response();
+        assert_eq!(
+            response
+                .extensions()
+                .get::<SpringErrorMarker>()
+                .map(|marker| marker.0),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        let response = ApiError::UnsupportedMediaType.into_response();
+        assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(
+            response.headers()[header::ACCEPT],
+            "application/json, application/yaml, application/*+json"
+        );
+        assert!(response.extensions().get::<SpringErrorMarker>().is_some());
+        let response = ApiError::MethodNotAllowed("GET,POST").into_response();
+        assert_eq!(response.headers()[header::ALLOW], "GET,POST");
+        assert!(response.extensions().get::<SpringErrorMarker>().is_some());
+    }
+
+    #[test]
+    fn a_backend_error_keeps_its_status_and_message() {
+        let error = BackendError {
+            status: StatusCode::CONFLICT,
+            message: "Order is not payable".into(),
+            backend_status: 409,
+        };
+        assert_eq!(error.to_string(), "Order is not payable");
+        assert_eq!(
+            ApiError::from(error),
+            ApiError::new(StatusCode::CONFLICT, "Order is not payable")
+        );
+        assert_eq!(
+            ApiError::from(BackendError::unavailable(0)),
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, BACKEND_UNAVAILABLE)
+        );
+    }
+
+    #[test]
+    fn transient_statuses_cover_the_whole_5xx_range_and_nothing_below_400() {
+        for status in [599, 504, 999] {
+            assert!(BackendError::unavailable(status).is_transient(), "{status}");
+        }
+        for status in [200, 302, 402, 404, 410, 499] {
+            assert!(
+                !BackendError::unavailable(status).is_transient(),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn store_errors_map_to_conflict_retry_or_a_bare_500() {
+        assert_eq!(
+            ApiError::from(StoreError::Integrity("duplicate key".into())),
+            ApiError::new(StatusCode::CONFLICT, "Conflicting concurrent request")
+        );
+        assert_eq!(
+            ApiError::from(StoreError::OptimisticLock),
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Payment was updated concurrently, retry"
+            )
+        );
+        // The database message never reaches the caller.
+        assert_eq!(
+            ApiError::from(StoreError::Infrastructure("password=secret".into())),
+            ApiError::internal()
+        );
+    }
+
+    #[test]
+    fn non_database_sqlx_errors_are_infrastructure() {
+        assert!(matches!(
+            StoreError::from(sqlx::Error::RowNotFound),
+            StoreError::Infrastructure(_)
+        ));
+        assert!(matches!(
+            StoreError::from(sqlx::Error::PoolTimedOut),
+            StoreError::Infrastructure(_)
+        ));
+        assert_eq!(
+            ApiError::from(sqlx::Error::PoolClosed),
+            ApiError::internal()
+        );
+    }
+
+    #[test]
+    fn a_refused_transition_is_a_conflict_naming_the_status() {
+        use crate::model::PaymentStatus;
+        use crate::state_machine::TransitionError;
+        assert_eq!(
+            ApiError::from(TransitionError::NotAllowedFrom(
+                PaymentStatus::RequiresAction
+            )),
+            ApiError::new(StatusCode::CONFLICT, "Payment is REQUIRES_ACTION")
+        );
+        assert_eq!(
+            ApiError::from(TransitionError::RefundExceedsRefundable),
+            ApiError::new(StatusCode::CONFLICT, "Refund exceeds the refundable amount")
+        );
+    }
 }

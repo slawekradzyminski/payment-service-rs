@@ -226,4 +226,79 @@ mod tests {
         });
         assert_eq!(current(), Correlation::default());
     }
+
+    #[test]
+    fn opening_without_a_trace_has_no_span_and_no_traceparent() {
+        let ids = Correlation::open(Some("r".into()), None);
+        assert_eq!((ids.span_id, ids.sampled), (None, None));
+        let traced = Correlation::open(None, Some("a".repeat(32)));
+        let span = traced.span_id.clone().unwrap();
+        assert!(valid_span_id(Some(&span)).is_some());
+        assert_eq!(
+            traced.traceparent(),
+            Some(format!("00-{}-{span}-01", "a".repeat(32)))
+        );
+    }
+
+    #[test]
+    fn trace_and_span_ids_must_be_lower_case_hex_of_their_length() {
+        assert!(valid_trace_id(Some(&"f".repeat(32))).is_some());
+        assert_eq!(valid_trace_id(Some(&"F".repeat(32))), None);
+        assert_eq!(valid_trace_id(Some(&"a".repeat(31))), None);
+        assert_eq!(valid_trace_id(Some(&"a".repeat(33))), None);
+        assert_eq!(valid_trace_id(Some(&"0".repeat(32))), None);
+        assert_eq!(valid_trace_id(Some(&"g".repeat(32))), None);
+        assert_eq!(valid_trace_id(None), None);
+        assert!(valid_span_id(Some("0000000000000001")).is_some());
+        assert_eq!(valid_span_id(Some(&"0".repeat(16))), None);
+        assert_eq!(valid_span_id(Some(&"a".repeat(32))), None);
+    }
+
+    #[test]
+    fn request_ids_refuse_non_ascii_and_other_punctuation() {
+        for bad in ["é", "a b", "a/b", "a+b", "a\nb", "ä".repeat(10).as_str()] {
+            assert_eq!(valid_request_id(Some(bad)), None, "{bad}");
+        }
+        assert_eq!(valid_request_id(None), None);
+        assert_eq!(valid_request_id(Some("...")), Some("...".into()));
+    }
+
+    #[test]
+    fn traceparent_flags_are_two_lower_case_hex_digits() {
+        let with_flags = |flags: &str| {
+            parse_traceparent(Some(&format!(
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-{flags}"
+            )))
+        };
+        assert_eq!(with_flags("00").unwrap().flags, "00");
+        assert_eq!(with_flags("ff").unwrap().flags, "ff");
+        for bad in ["0", "001", "0A", "zz", ""] {
+            assert_eq!(with_flags(bad), None, "{bad}");
+        }
+        assert_eq!(parse_traceparent(None), None);
+        assert_eq!(parse_traceparent(Some("")), None);
+        assert_eq!(
+            parse_traceparent(Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_traceparent_is_always_sampled_version_zero() {
+        assert_eq!(traceparent("t", "s"), "00-t-s-01");
+        let header = traceparent(&new_trace_id(), &new_span_id());
+        assert!(parse_traceparent(Some(&header)).is_some(), "{header}");
+    }
+
+    #[tokio::test]
+    async fn an_async_scope_does_not_leak_into_other_tasks() {
+        let ids = Correlation::open(Some("scoped".into()), None);
+        let inside = scope(ids.clone(), async {
+            let spawned = tokio::spawn(async { current() }).await.unwrap();
+            (current(), spawned)
+        })
+        .await;
+        assert_eq!(inside, (ids, Correlation::default()));
+        assert_eq!(current(), Correlation::default());
+    }
 }

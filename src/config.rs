@@ -591,4 +591,243 @@ mod tests {
         assert!(Config::from_map(&env(&[("PAYMENT_WEBHOOK_SECRET", " ")])).is_err());
         assert!(Config::from_map(&env(&[("EVENTS_TRANSPORT", "kafka")])).is_err());
     }
+
+    fn invalid(pairs: &[(&str, &str)]) -> &'static str {
+        match Config::from_map(&env(pairs)) {
+            Err(ConfigError::Invalid { name, .. }) => name,
+            other => panic!("expected an invalid value, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn simple_durations_take_every_spring_unit() {
+        assert_eq!(parse_duration("500ms"), Some(Duration::from_millis(500)));
+        assert_eq!(parse_duration("7ns"), Some(Duration::from_nanos(7)));
+        assert_eq!(parse_duration("7us"), Some(Duration::from_micros(7)));
+        assert_eq!(parse_duration("1h"), Some(Duration::from_hours(1)));
+        assert_eq!(parse_duration("1d"), Some(Duration::from_hours(24)));
+        assert_eq!(parse_duration("10S"), Some(Duration::from_secs(10)));
+        assert_eq!(parse_duration(" 3s "), Some(Duration::from_secs(3)));
+        assert_eq!(parse_duration("0"), Some(Duration::ZERO));
+        for bad in [
+            "",
+            "  ",
+            "-10s",
+            "10 s",
+            "1.5s",
+            "10w",
+            "s",
+            "18446744073709551615s",
+        ] {
+            assert_eq!(parse_duration(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn iso_durations_combine_their_parts() {
+        assert_eq!(parse_duration("pt10s"), Some(Duration::from_secs(10)));
+        assert_eq!(parse_duration("+PT10S"), Some(Duration::from_secs(10)));
+        assert_eq!(parse_duration("PT1H30M"), Some(Duration::from_mins(90)));
+        assert_eq!(
+            parse_duration("PT1M30.5S"),
+            Some(Duration::from_millis(90_500))
+        );
+        assert_eq!(parse_duration("P2D"), Some(Duration::from_hours(48)));
+        assert_eq!(parse_duration("PT0S"), Some(Duration::ZERO));
+        for bad in [
+            "-PT1S", "PT-1S", "PT1S1S", "PT1S1M", "PTS", "P1H", "PT1X", "P1DT", "PTNaNS",
+        ] {
+            assert_eq!(parse_duration(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    #[ignore = "possible bug: parse_iso_duration passes an infinite or huge f64 to Duration::from_secs_f64, which panics instead of returning None"]
+    fn an_unrepresentable_iso_duration_is_refused_without_panicking() {
+        assert_eq!(parse_duration("PTinfS"), None);
+        assert_eq!(parse_duration("PT1e30S"), None);
+        assert_eq!(parse_duration("P1e300D"), None);
+    }
+
+    #[test]
+    fn booleans_take_spring_spellings() {
+        for (value, expected) in [
+            ("true", true),
+            (" ON ", true),
+            ("yes", true),
+            ("1", true),
+            ("False", false),
+            ("off", false),
+            ("no", false),
+            ("0", false),
+        ] {
+            let config = Config::from_map(&env(&[("TRACING_ENABLED", value)])).unwrap();
+            assert_eq!(config.tracing_enabled, expected, "{value}");
+        }
+        assert_eq!(invalid(&[("TRACING_ENABLED", "maybe")]), "TRACING_ENABLED");
+        assert_eq!(
+            invalid(&[("PAYMENT_SETTLEMENT_ENABLED", "")]),
+            "PAYMENT_SETTLEMENT_ENABLED"
+        );
+    }
+
+    #[test]
+    fn invalid_values_name_their_variable() {
+        assert_eq!(invalid(&[("SERVER_PORT", "70000")]), "SERVER_PORT");
+        assert_eq!(invalid(&[("SERVER_PORT", "-1")]), "SERVER_PORT");
+        assert_eq!(
+            invalid(&[("EVENTS_BROKER_CONCURRENCY", "two")]),
+            "EVENTS_BROKER_CONCURRENCY"
+        );
+        assert_eq!(
+            invalid(&[("PAYMENT_SETTLEMENT_DELAY", "soon")]),
+            "PAYMENT_SETTLEMENT_DELAY"
+        );
+        assert_eq!(
+            invalid(&[("TRACING_SAMPLING_PROBABILITY", "half")]),
+            "TRACING_SAMPLING_PROBABILITY"
+        );
+        assert_eq!(
+            invalid(&[("SPRING_ARTEMIS_BROKER_URL", "tcp://activemq")]),
+            "SPRING_ARTEMIS_BROKER_URL"
+        );
+        assert_eq!(
+            invalid(&[("SPRING_DATASOURCE_URL", "jdbc:postgresql://:5432/db")]),
+            "SPRING_DATASOURCE_URL"
+        );
+    }
+
+    #[test]
+    fn an_invalid_value_error_quotes_the_value_and_reason() {
+        let error = Config::from_map(&env(&[("EVENTS_TRANSPORT", " Kafka ")])).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "EVENTS_TRANSPORT has an invalid value 'kafka': payment.events.transport must be 'feed' or 'broker'"
+        );
+        assert_eq!(
+            ConfigError::Missing("PAYMENT_WEBHOOK_SECRET").to_string(),
+            "PAYMENT_WEBHOOK_SECRET must be set"
+        );
+    }
+
+    #[test]
+    fn the_docker_profile_also_requires_the_webhook_secret() {
+        let error = Config::from_map(&env(&[
+            ("SPRING_PROFILES_ACTIVE", "demo, docker"),
+            ("PAYMENT_SERVICE_TOKEN", "t"),
+        ]))
+        .unwrap_err();
+        assert_eq!(error, ConfigError::Missing("PAYMENT_WEBHOOK_SECRET"));
+        // A profile named like docker is not the docker profile.
+        let config = Config::from_map(&env(&[("SPRING_PROFILES_ACTIVE", "dockerish")])).unwrap();
+        assert_eq!(config.db.host, "localhost");
+    }
+
+    #[test]
+    fn overrides_are_read_and_the_base_url_loses_trailing_slashes() {
+        let config = Config::from_map(&env(&[
+            ("SERVER_PORT", " 8080 "),
+            ("BACKEND_BASE_URL", "http://backend:4001//"),
+            (
+                "SPRING_DATASOURCE_URL",
+                "jdbc:postgresql://db:6543/shop?currentSchema=pay",
+            ),
+            ("SPRING_DATASOURCE_USERNAME", "app"),
+            ("PAYMENT_THREE_DS_TIMEOUT", "PT1M"),
+            ("PAYMENT_EVENTS_ENABLED", "false"),
+            ("EVENTS_BROKER_CONCURRENCY", "4"),
+            ("EVENTS_BROKER_ADDRESS", "other.events"),
+            ("LOGGING_STRUCTURED_FORMAT_CONSOLE", " ECS "),
+            ("TRACING_SAMPLING_PROBABILITY", " 0.25 "),
+            ("TRACING_OTLP_ENDPOINT", "http://otel:4318/v1/traces"),
+        ]))
+        .unwrap();
+        assert_eq!(config.port, 8080);
+        assert_eq!(config.backend_base_url, "http://backend:4001");
+        assert_eq!(
+            (
+                config.db.host.as_str(),
+                config.db.port,
+                config.db.database.as_str()
+            ),
+            ("db", 6543, "shop")
+        );
+        assert_eq!(config.db.schema, "pay");
+        assert_eq!(config.db.username, "app");
+        assert_eq!(config.three_ds_timeout, Duration::from_mins(1));
+        assert!(!config.events_enabled);
+        assert_eq!(config.broker.concurrency, 4);
+        assert_eq!(config.broker.address, "other.events");
+        assert!(config.ecs_logs);
+        assert!((config.sampling_probability - 0.25).abs() < f64::EPSILON);
+        assert_eq!(config.otlp_endpoint, "http://otel:4318/v1/traces");
+    }
+
+    #[test]
+    fn actuator_exposure_follows_the_include_list() {
+        let exposure = |value: &str| {
+            let config = Config::from_map(&env(&[(
+                "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE",
+                value,
+            )]))
+            .unwrap();
+            (config.expose_health, config.expose_prometheus)
+        };
+        assert_eq!(exposure("*"), (true, true));
+        assert_eq!(exposure("health"), (true, false));
+        assert_eq!(exposure(" prometheus , info"), (false, true));
+        assert_eq!(exposure(""), (false, false));
+    }
+
+    #[test]
+    fn jdbc_url_edge_cases() {
+        let url = parse_jdbc_url("jdbc:postgresql://db:5432").unwrap();
+        assert_eq!((url.database.as_str(), url.schema), ("postgres", None));
+        let url = parse_jdbc_url("jdbc:postgresql://db/app?ssl=false&currentSchema=a,b").unwrap();
+        assert_eq!(url.schema.as_deref(), Some("a"));
+        let url = parse_jdbc_url("jdbc:postgresql://db/app?currentSchema=").unwrap();
+        assert_eq!(url.schema, None);
+        assert_eq!(
+            parse_jdbc_url("jdbc:postgresql://db:port/app"),
+            Err("invalid port 'port'".to_owned())
+        );
+        assert_eq!(
+            parse_jdbc_url("jdbc:postgresql://db:65536/app"),
+            Err("invalid port '65536'".to_owned())
+        );
+        assert_eq!(
+            parse_jdbc_url("jdbc:postgresql:///app"),
+            Err("missing host".to_owned())
+        );
+        assert!(parse_jdbc_url("").is_err());
+    }
+
+    #[test]
+    fn broker_url_edge_cases() {
+        assert_eq!(
+            parse_broker_url("(tcp://a:61616,tcp://b:61617)?ha=true"),
+            Some(("a".into(), 61616))
+        );
+        assert_eq!(parse_broker_url("a:1"), Some(("a".into(), 1)));
+        assert_eq!(parse_broker_url("tcp://a:1/path"), Some(("a".into(), 1)));
+        assert_eq!(parse_broker_url("tcp://a"), None);
+        assert_eq!(parse_broker_url("tcp://a:x"), None);
+        assert_eq!(parse_broker_url("tcp://a:99999"), None);
+    }
+
+    #[test]
+    fn debug_output_of_the_nested_configs_redacts_their_passwords() {
+        let config = Config::from_map(&env(&[
+            ("SPRING_DATASOURCE_PASSWORD", "db-pass"),
+            ("SPRING_ARTEMIS_PASSWORD", "mq-pass"),
+        ]))
+        .unwrap();
+        let db = format!("{:?}", config.db);
+        let broker = format!("{:?}", config.broker);
+        assert!(!db.contains("db-pass") && db.contains("***"), "{db}");
+        assert!(
+            !broker.contains("mq-pass") && broker.contains("***"),
+            "{broker}"
+        );
+    }
 }

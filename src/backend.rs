@@ -627,4 +627,427 @@ mod tests {
         assert!(FeedEvent::from_json(&json!({"id": "not-a-uuid"})).is_err());
         assert_eq!(parse_uuid("00000000000000000000000000000000"), None);
     }
+
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::sync::mpsc;
+
+    /// A local backend that answers every request with `status` and `body` and hands over
+    /// each raw request it read.
+    async fn stub(status: u16, body: &'static str) -> (String, mpsc::UnboundedReceiver<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, receiver) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let read = socket.read(&mut chunk).await.unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..read]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|n| n.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if rest.len() >= length {
+                            break;
+                        }
+                    }
+                }
+                let _ = sender.send(String::from_utf8_lossy(&raw).to_string());
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (format!("http://{address}/"), receiver)
+    }
+
+    fn client(base_url: &str, token: &str) -> BackendClient {
+        BackendClient::new(
+            base_url,
+            token,
+            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(5),
+            Telemetry::disabled(),
+            Arc::new(Metrics::new()),
+        )
+    }
+
+    fn header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+        request.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    }
+
+    #[tokio::test]
+    async fn order_lookups_carry_the_token_and_the_current_correlation_ids() {
+        let (url, mut requests) = stub(
+            200,
+            r#"{"id":5,"username":"u","status":"PENDING","totalAmount":"9.90"}"#,
+        )
+        .await;
+        let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let ids = Correlation::open(Some("req-1".into()), Some(trace.into()));
+        let order = correlation::scope(ids, client(&url, "svc-token").get_order(5))
+            .await
+            .unwrap();
+        assert_eq!(order.status, Some(OrderStatus::Pending));
+        assert_eq!(order.payable_amount().unwrap().to_string(), "9.90");
+        let request = requests.recv().await.unwrap();
+        assert!(
+            request.starts_with("GET /internal/v1/orders/5 HTTP/1.1"),
+            "{request}"
+        );
+        assert_eq!(header(&request, "x-service-token"), Some("svc-token"));
+        assert_eq!(header(&request, "x-request-id"), Some("req-1"));
+        assert_eq!(header(&request, "accept"), Some("application/json"));
+        let parent = correlation::parse_traceparent(header(&request, "traceparent")).unwrap();
+        assert_eq!(parent.trace_id, trace);
+    }
+
+    #[tokio::test]
+    async fn outside_a_scope_new_ids_are_made_and_a_blank_token_is_not_sent() {
+        let (url, mut requests) = stub(200, r#"{"id":5}"#).await;
+        client(&url, "  ").get_order(5).await.unwrap();
+        let request = requests.recv().await.unwrap();
+        assert_eq!(header(&request, "x-service-token"), None);
+        assert!(correlation::valid_request_id(header(&request, "x-request-id")).is_some());
+        assert!(correlation::parse_traceparent(header(&request, "traceparent")).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_payment_result_is_posted_byte_for_byte_with_its_signature() {
+        let (url, mut requests) = stub(200, "").await;
+        let body = r#"{"amount":126.00,"note":"zażółć"}"#;
+        client(&url, "t")
+            .send_payment_result(12, body, "t=1,v1=ab")
+            .await
+            .unwrap();
+        let request = requests.recv().await.unwrap();
+        assert!(request.starts_with("POST /internal/v1/orders/12/payment HTTP/1.1"));
+        assert_eq!(header(&request, "x-payment-signature"), Some("t=1,v1=ab"));
+        assert_eq!(header(&request, "content-type"), Some("application/json"));
+        assert!(request.ends_with(&format!("\r\n\r\n{body}")), "{request}");
+    }
+
+    #[tokio::test]
+    async fn a_payment_result_answer_must_be_empty_or_json() {
+        let (url, _requests) = stub(200, r#"{"ok":true}"#).await;
+        assert!(
+            client(&url, "t")
+                .send_payment_result(1, "{}", "s")
+                .await
+                .is_ok()
+        );
+        let (url, _requests) = stub(200, "<html>").await;
+        assert_eq!(
+            client(&url, "t").send_payment_result(1, "{}", "s").await,
+            Err(BackendError::unavailable(0))
+        );
+    }
+
+    #[tokio::test]
+    async fn backend_errors_keep_the_status_for_the_retry_decision() {
+        let (url, _requests) = stub(404, r#"{"message":"Order not found"}"#).await;
+        let error = client(&url, "t").get_order(1).await.unwrap_err();
+        assert_eq!(
+            (error.status, error.message.as_str(), error.backend_status),
+            (StatusCode::NOT_FOUND, "Order not found", 404)
+        );
+        let (url, _requests) = stub(503, "").await;
+        assert_eq!(
+            client(&url, "t").send_payment_result(1, "{}", "s").await,
+            Err(BackendError::unavailable(503))
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_null_or_unreadable_order_bodies_are_unavailable() {
+        for body in ["", "null", "{", "[]", r#"{"id":"x"}"#] {
+            let (url, _requests) = stub(200, body).await;
+            assert_eq!(
+                client(&url, "t").get_order(1).await,
+                Err(BackendError::unavailable(0)),
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_backend_is_unavailable_and_counted() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let metrics = Arc::new(Metrics::new());
+        let client = BackendClient::new(
+            &format!("http://{address}"),
+            "t",
+            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(2),
+            Telemetry::disabled(),
+            Arc::clone(&metrics),
+        );
+        assert_eq!(client.jwks().await, Err(BackendError::unavailable(0)));
+        let pool = crate::metrics::PoolSnapshot {
+            size: 0,
+            idle: 0,
+            max: 0,
+            min: 0,
+        };
+        assert!(
+            metrics
+                .render(None, pool)
+                .contains("status=\"CLIENT_ERROR\",uri=\"/internal/v1/jwks.json\"")
+        );
+    }
+
+    #[tokio::test]
+    async fn jwks_keys_are_read_leniently() {
+        let (url, mut requests) = stub(
+            200,
+            r#"{"keys":[{"kty":"RSA","kid":"k1","alg":"RS256","n":"abc","e":"AQAB","use":"sig"},{"kid":7}]}"#,
+        )
+        .await;
+        let keys = client(&url, "t").jwks().await.unwrap();
+        assert_eq!(
+            keys,
+            vec![
+                Jwk {
+                    kty: Some("RSA".into()),
+                    kid: Some("k1".into()),
+                    alg: Some("RS256".into()),
+                    n: Some("abc".into()),
+                    e: Some("AQAB".into()),
+                },
+                Jwk {
+                    kty: None,
+                    kid: Some("7".into()),
+                    alg: None,
+                    n: None,
+                    e: None,
+                }
+            ]
+        );
+        assert!(
+            requests
+                .recv()
+                .await
+                .unwrap()
+                .starts_with("GET /internal/v1/jwks.json ")
+        );
+        for (body, expected) in [
+            (r#"{"keys":null}"#, Ok(0)),
+            ("{}", Ok(0)),
+            (r#"{"keys":{}}"#, Err(BackendError::unavailable(0))),
+            (
+                r#"{"keys":[{"kid":[]}]}"#,
+                Err(BackendError::unavailable(0)),
+            ),
+        ] {
+            let (url, _requests) = stub(200, body).await;
+            assert_eq!(
+                client(&url, "t").jwks().await.map(|keys| keys.len()),
+                expected,
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_event_page_is_requested_by_cursor_and_type() {
+        let (url, mut requests) = stub(
+            200,
+            r#"{"events":[{"sequence":4,"id":"00000000-0000-0000-0000-0000000000e1","type":"card-refund.requested","data":{}}],"nextCursor":9,"hasMore":true}"#,
+        )
+        .await;
+        let page = client(&url, "t")
+            .events(3, 100, &["a.b", "c.d"])
+            .await
+            .unwrap();
+        assert_eq!(page.events.len(), 1);
+        assert_eq!(page.events[0].sequence, 4);
+        assert_eq!((page.next_cursor, page.has_more), (9, true));
+        let request = requests.recv().await.unwrap();
+        assert!(
+            request.starts_with("GET /internal/v1/events?after=3&limit=100&types=a.b,c.d HTTP/1.1"),
+            "{request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_event_page_defaults_missing_fields_and_refuses_bad_events() {
+        let (url, _requests) = stub(200, "{}").await;
+        assert_eq!(
+            client(&url, "t").events(0, 1, &[]).await.unwrap(),
+            FeedPage {
+                events: Vec::new(),
+                next_cursor: 0,
+                has_more: false
+            }
+        );
+        for body in [
+            r#"{"events":{}}"#,
+            r#"{"events":[{"id":"nope"}]}"#,
+            r#"{"events":[],"nextCursor":"x"}"#,
+        ] {
+            let (url, _requests) = stub(200, body).await;
+            assert_eq!(
+                client(&url, "t").events(0, 1, &[]).await,
+                Err(BackendError::unavailable(0)),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn client_error_reason_phrases_and_statuses_beyond_4xx() {
+        assert_eq!(map_error(418, b"").message, "I'm a teapot");
+        assert_eq!(map_error(400, b"").message, "Bad Request");
+        let throttled = map_error(429, br#"{"message":"Slow down"}"#);
+        assert_eq!(
+            (throttled.status, throttled.message.as_str()),
+            (StatusCode::TOO_MANY_REQUESTS, "Slow down")
+        );
+        assert!(throttled.is_transient());
+        assert_eq!(map_error(600, b""), BackendError::unavailable(600));
+        assert_eq!(
+            map_error(403, br#"{"message":"Forbidden"}"#).status,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[test]
+    fn order_instants_accept_offsets_epoch_seconds_and_blanks() {
+        let expires = |value: Value| {
+            InternalOrder::from_json(&json!({"reservationExpiresAt": value}))
+                .map(|order| order.reservation_expires_at)
+        };
+        let at = |text: &str| Some(Some(DateTime::parse_from_rfc3339(text).unwrap().to_utc()));
+        assert_eq!(
+            expires(json!("2026-11-29T12:00:00+02:00")),
+            at("2026-11-29T10:00:00Z")
+        );
+        assert_eq!(
+            expires(serde_json::from_str("1700000000.25").unwrap()),
+            at("2023-11-14T22:13:20.25Z")
+        );
+        assert_eq!(expires(json!(0)), at("1970-01-01T00:00:00Z"));
+        assert_eq!(expires(json!(" ")), Some(None));
+        assert_eq!(expires(Value::Null), Some(None));
+        assert_eq!(expires(json!("2026-11-29")), None);
+        assert_eq!(expires(json!(true)), None);
+        assert_eq!(expires(json!(1e300)), None);
+    }
+
+    #[test]
+    fn order_snapshots_refuse_wrong_types() {
+        assert_eq!(InternalOrder::from_json(&json!([])), None);
+        assert_eq!(InternalOrder::from_json(&json!({"status": 1})), None);
+        assert_eq!(
+            InternalOrder::from_json(&json!({"status": "pending"})),
+            None
+        );
+        assert_eq!(InternalOrder::from_json(&json!({"id": "x"})), None);
+        assert_eq!(InternalOrder::from_json(&json!({"totalAmount": {}})), None);
+        let empty = InternalOrder::from_json(&json!({})).unwrap();
+        assert_eq!(empty.payable_amount(), None);
+        assert_eq!(empty.status, None);
+        for (name, status) in [
+            ("PAID", OrderStatus::Paid),
+            ("SHIPPED", OrderStatus::Shipped),
+            ("DELIVERED", OrderStatus::Delivered),
+            ("CANCELLED", OrderStatus::Cancelled),
+        ] {
+            assert_eq!(
+                InternalOrder::from_json(&json!({"status": name}))
+                    .unwrap()
+                    .status,
+                Some(status)
+            );
+        }
+    }
+
+    #[test]
+    fn an_amount_due_of_zero_still_wins_over_the_total() {
+        let order =
+            InternalOrder::from_json(&json!({"totalAmount": "10.00", "amountDue": 0})).unwrap();
+        assert_eq!(order.payable_amount().unwrap().to_string(), "0");
+    }
+
+    #[test]
+    fn feed_events_bind_leniently_and_refuse_wrong_types() {
+        let event = FeedEvent::from_json(&json!({
+            "sequence": "5", "id": "00000000-0000-0000-0000-0000000000E1", "type": 1,
+            "requestId": "r", "traceId": "t", "spanId": "s"
+        }))
+        .unwrap();
+        assert_eq!(event.sequence, 5);
+        assert_eq!(event.id, Some(Uuid::from_u128(0xe1)));
+        assert_eq!(event.kind.as_deref(), Some("1"));
+        assert_eq!(event.data, Value::Null);
+        assert_eq!(
+            (
+                event.request_id.as_deref(),
+                event.trace_id.as_deref(),
+                event.span_id.as_deref()
+            ),
+            (Some("r"), Some("t"), Some("s"))
+        );
+        let empty = FeedEvent::from_json(&json!({})).unwrap();
+        assert_eq!((empty.sequence, empty.id, empty.kind), (0, None, None));
+        assert_eq!(
+            FeedEvent::from_json(&json!([])),
+            Err("event is not a JSON object".to_owned())
+        );
+        assert_eq!(
+            FeedEvent::from_json(&json!({"sequence": "x"})),
+            Err("field sequence has the wrong type".to_owned())
+        );
+        assert_eq!(
+            FeedEvent::from_json(&json!({"id": "1-2-3-4-5"})),
+            Err("field id has the wrong type".to_owned())
+        );
+        assert_eq!(
+            FeedEvent::from_json(&json!({"requestId": {}})),
+            Err("field requestId has the wrong type".to_owned())
+        );
+    }
+
+    #[test]
+    fn feed_uuids_must_be_canonical() {
+        assert!(parse_uuid("4447CD2C-CDA1-4ED9-AA56-D1949A686CD5").is_some());
+        assert_eq!(parse_uuid("{4447cd2c-cda1-4ed9-aa56-d1949a686cd5}"), None);
+        assert_eq!(
+            parse_uuid("urn:uuid:4447cd2c-cda1-4ed9-aa56-d1949a686cd5"),
+            None
+        );
+        assert_eq!(parse_uuid("4447cd2c-cda1-4ed9-aa56-d1949a686cdz"), None);
+        assert_eq!(parse_uuid(""), None);
+    }
+
+    #[test]
+    fn the_hand_built_traceparent_continues_the_current_trace() {
+        let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let header = hand_built_child(&Correlation::open(None, Some(trace.into())));
+        assert_eq!(
+            correlation::parse_traceparent(Some(&header))
+                .unwrap()
+                .trace_id,
+            trace
+        );
+        let fresh = hand_built_child(&Correlation::default());
+        assert!(correlation::parse_traceparent(Some(&fresh)).is_some());
+    }
 }

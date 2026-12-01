@@ -311,4 +311,115 @@ mod tests {
         ), "{text}");
         assert!(!text.contains("payment_outbox_pending"));
     }
+
+    fn pool() -> PoolSnapshot {
+        PoolSnapshot {
+            size: 1,
+            idle: 1,
+            max: 3,
+            min: 1,
+        }
+    }
+
+    #[test]
+    fn outcomes_follow_the_status_class() {
+        for (status, expected) in [
+            (0, "UNKNOWN"),
+            (99, "UNKNOWN"),
+            (100, "INFORMATIONAL"),
+            (200, "SUCCESS"),
+            (299, "SUCCESS"),
+            (304, "REDIRECTION"),
+            (400, "CLIENT_ERROR"),
+            (499, "CLIENT_ERROR"),
+            (500, "SERVER_ERROR"),
+            (599, "SERVER_ERROR"),
+            (600, "UNKNOWN"),
+        ] {
+            assert_eq!(outcome(status), expected, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_failed_backend_call_is_an_io_exception() {
+        let metrics = Metrics::new();
+        metrics.record_client(
+            "GET",
+            "/internal/v1/orders/{id}",
+            0,
+            Duration::from_millis(1),
+        );
+        metrics.record_client(
+            "GET",
+            "/internal/v1/orders/{id}",
+            404,
+            Duration::from_millis(1),
+        );
+        let text = metrics.render(None, pool());
+        assert!(text.contains(
+            "http_client_requests_seconds_count{client_name=\"backend\",error=\"IOException\",exception=\"IOException\",method=\"GET\",outcome=\"UNKNOWN\",status=\"CLIENT_ERROR\",uri=\"/internal/v1/orders/{id}\"} 1"
+        ), "{text}");
+        assert!(text.contains(
+            "http_client_requests_seconds_count{client_name=\"backend\",error=\"none\",exception=\"none\",method=\"GET\",outcome=\"CLIENT_ERROR\",status=\"404\",uri=\"/internal/v1/orders/{id}\"} 1"
+        ), "{text}");
+    }
+
+    #[test]
+    fn sums_and_maxima_are_seconds() {
+        let metrics = Metrics::new();
+        metrics.record_server("GET", "/x", 200, Duration::from_millis(250));
+        metrics.record_server("GET", "/x", 200, Duration::from_millis(500));
+        metrics.record_server("GET", "/x", 200, Duration::from_millis(100));
+        let text = metrics.render(None, pool());
+        let labels = "{error=\"none\",exception=\"none\",method=\"GET\",outcome=\"SUCCESS\",status=\"200\",uri=\"/x\"}";
+        assert!(
+            text.contains(&format!("http_server_requests_seconds_sum{labels} 0.85")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("http_server_requests_seconds_max{labels} 0.5")),
+            "{text}"
+        );
+        assert!(text.contains("# TYPE http_server_requests_seconds summary"));
+        assert!(!text.contains("http_client_requests_seconds"));
+    }
+
+    #[test]
+    fn label_values_are_escaped() {
+        assert_eq!(
+            render_labels(&[("uri", "a\"b\\c".to_owned())]),
+            "{uri=\"a\\\"b\\\\c\"}"
+        );
+        assert_eq!(render_labels(&[]), "{}");
+    }
+
+    #[test]
+    fn numbers_are_written_as_doubles() {
+        assert_eq!(number(0.0), "0.0");
+        assert_eq!(number(2.0), "2.0");
+        assert_eq!(number(-3.0), "-3.0");
+        assert_eq!(number(0.25), "0.25");
+        assert_eq!(number(1e15), "1000000000000000");
+    }
+
+    #[test]
+    fn active_connections_never_go_negative() {
+        let text = Metrics::new().render(
+            None,
+            PoolSnapshot {
+                size: 1,
+                idle: 3,
+                max: 3,
+                min: 0,
+            },
+        );
+        assert!(
+            text.contains("hikaricp_connections_active{pool=\"HikariPool-1\"} 0.0"),
+            "{text}"
+        );
+        assert!(text.contains("hikaricp_connections_min{pool=\"HikariPool-1\"} 0.0"));
+        assert!(text.contains("\npayment_outbox_failed_total 0.0\n"));
+        assert!(text.contains("# TYPE process_start_time_seconds gauge"));
+        assert!(text.contains("# TYPE process_uptime_seconds gauge"));
+    }
 }

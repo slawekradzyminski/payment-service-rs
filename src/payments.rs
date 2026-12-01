@@ -491,4 +491,68 @@ mod tests {
         let text = format!("{card:?}");
         assert!(!text.contains("4242") && !text.contains("987"), "{text}");
     }
+
+    #[test]
+    fn idempotency_key_length_boundaries() {
+        assert!(!valid_idempotency_key(""));
+        assert!(!valid_idempotency_key("1234567"));
+        assert!(valid_idempotency_key("12345678"));
+        assert!(valid_idempotency_key("A-b_C-d_"));
+        assert!(!valid_idempotency_key("abcd.1234"));
+        assert!(!valid_idempotency_key("abcd1234\n"));
+    }
+
+    #[test]
+    fn deadlines_are_now_plus_the_delay() {
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 30)
+            .unwrap()
+            .and_hms_opt(23, 59, 55)
+            .unwrap();
+        assert_eq!(
+            after(now, std::time::Duration::from_secs(10)),
+            now + TimeDelta::seconds(10)
+        );
+        assert_eq!(after(now, std::time::Duration::ZERO), now);
+        assert_eq!(
+            after(now, std::time::Duration::from_micros(1)),
+            now + TimeDelta::microseconds(1)
+        );
+    }
+
+    #[test]
+    #[ignore = "possible bug: after() falls back to TimeDelta::MAX for a delay chrono cannot hold, then `+` overflows NaiveDateTime and panics"]
+    fn a_delay_too_long_for_the_calendar_does_not_panic() {
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 30)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let _ = after(now, std::time::Duration::MAX);
+        let _ = after(now, std::time::Duration::from_hours(400_000 * 365 * 24));
+    }
+
+    #[test]
+    fn card_debug_output_keeps_the_non_secret_fields() {
+        let card = Card {
+            number: "4000000000003220".into(),
+            expiry_month: 1,
+            expiry_year: 2031,
+            cvc: "1234".into(),
+            holder_name: "Zoë".into(),
+        };
+        assert_eq!(
+            format!("{card:?}"),
+            "Card[number=****, expiryMonth=1, expiryYear=2031, cvc=***, holderName=Zoë]"
+        );
+        let request = CreatePayment { order_id: 9, card };
+        let text = format!("{request:?}");
+        assert!(!text.contains("3220") && !text.contains("1234"), "{text}");
+    }
+
+    #[test]
+    fn total_pages_of_negative_counts_are_zero() {
+        assert_eq!(total_pages(-1, 20), 0);
+        assert_eq!(total_pages(10, -1), 0);
+        assert_eq!(total_pages(100, 100), 1);
+        assert_eq!(total_pages(101, 100), 2);
+    }
 }

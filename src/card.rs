@@ -261,4 +261,133 @@ mod tests {
         }
         assert_eq!(failure_message("OTHER"), "The payment failed");
     }
+
+    #[test]
+    fn nineteen_digits_are_the_longest_valid_number() {
+        assert!(is_valid_number("4000000000000000006"));
+        assert!(is_valid_number(&"0".repeat(19)));
+        assert!(!is_valid_number("4000000000000000005"));
+    }
+
+    #[test]
+    fn non_ascii_digits_and_other_separators_are_invalid() {
+        // Six Arabic-Indic digits are twelve bytes, so only the digit check can refuse them.
+        assert!(!is_valid_number("٠٠٠٠٠٠"));
+        assert!(!is_valid_number(&digits("4242\t4242 4242 4242")));
+        assert!(!is_valid_number(&digits("4242.4242.4242.4242")));
+        assert!(!is_valid_number(""));
+    }
+
+    #[test]
+    fn only_spaces_and_dashes_are_stripped() {
+        assert_eq!(digits(" -4-2 "), "42");
+        assert_eq!(digits("4242\u{a0}4242"), "4242\u{a0}4242");
+        assert_eq!(digits(""), "");
+    }
+
+    #[test]
+    fn brand_prefix_ranges_are_inclusive() {
+        for (prefix, expected) in [
+            ("50", CardBrand::Other),
+            ("51", CardBrand::Mastercard),
+            ("55", CardBrand::Mastercard),
+            ("56", CardBrand::Other),
+            ("2220", CardBrand::Other),
+            ("2221", CardBrand::Mastercard),
+            ("2720", CardBrand::Mastercard),
+            ("2721", CardBrand::Other),
+            ("22", CardBrand::Other),
+            ("34", CardBrand::Amex),
+            ("35", CardBrand::Other),
+            ("37", CardBrand::Amex),
+            ("3", CardBrand::Other),
+            ("", CardBrand::Other),
+        ] {
+            assert_eq!(brand(prefix), expected, "{prefix}");
+        }
+    }
+
+    #[test]
+    fn last4_takes_what_is_there() {
+        assert_eq!(last4("4242424242424242"), "4242");
+        assert_eq!(last4("123"), "123");
+        assert_eq!(last4(""), "");
+    }
+
+    #[test]
+    fn expiry_compares_year_before_month() {
+        let today = day(2027, 1, 15);
+        assert!(is_expired(12, 2026, today));
+        assert!(!is_expired(1, 2027, today));
+        assert!(!is_expired(1, 2028, today));
+        // A later month of an earlier year is still expired.
+        assert!(is_expired(12, 2025, day(2026, 6, 1)));
+    }
+
+    #[test]
+    fn a_card_expiring_this_month_is_authorized() {
+        let decision = authorize("4242424242424242", 11, 2026, day(2026, 11, 30)).unwrap();
+        assert_eq!(decision.outcome, Outcome::Captured);
+    }
+
+    #[test]
+    fn the_decision_carries_brand_and_last_four_for_every_outcome() {
+        let today = day(2026, 1, 1);
+        let amex = authorize("3700 0000 0000 002", 1, 2030, today).unwrap();
+        assert_eq!(
+            amex,
+            Decision {
+                brand: CardBrand::Amex,
+                last4: "0002".into(),
+                outcome: Outcome::Captured,
+                failure_code: None,
+                notify_twice: false,
+            }
+        );
+        let declined = authorize("4000-0000-0000-0002", 1, 2030, today).unwrap();
+        assert_eq!(
+            (declined.brand, declined.last4.as_str(), declined.outcome),
+            (CardBrand::Visa, "0002", Outcome::Failed)
+        );
+        let three_ds = authorize("4000-0000-0000-3220", 1, 2030, today).unwrap();
+        assert_eq!(
+            (three_ds.outcome, three_ds.failure_code),
+            (Outcome::RequiresAction, None)
+        );
+    }
+
+    #[test]
+    fn errors_never_echo_the_card_number() {
+        let error = authorize("4242424242424241", 1, 2030, day(2026, 1, 1)).unwrap_err();
+        assert!(!error.to_string().contains("4242"), "{error}");
+    }
+
+    #[test]
+    fn an_empty_three_ds_code_is_refused() {
+        assert!(!three_ds_approved(""));
+        assert!(!three_ds_approved("1234567"));
+    }
+
+    #[test]
+    fn failure_messages_are_customer_facing_text() {
+        assert_eq!(failure_message(CARD_DECLINED), "Your card was declined");
+        assert_eq!(
+            failure_message(INSUFFICIENT_FUNDS),
+            "Your card has insufficient funds"
+        );
+        assert_eq!(
+            failure_message(THREE_DS_FAILED),
+            "3-D Secure authentication failed"
+        );
+        assert_eq!(
+            failure_message(PROVIDER_TIMEOUT),
+            "The payment provider did not respond in time"
+        );
+        assert_eq!(
+            failure_message(THREE_DS_EXPIRED),
+            "3-D Secure was not completed in time"
+        );
+        assert_eq!(failure_message(""), "The payment failed");
+        assert_eq!(failure_message("card_declined"), "The payment failed");
+    }
 }

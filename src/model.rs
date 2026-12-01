@@ -376,4 +376,147 @@ mod tests {
         assert_eq!(CardBrand::parse("AMEX"), Some(CardBrand::Amex));
         assert_eq!(Settlement::parse("TIMEOUT"), Some(Settlement::Timeout));
     }
+
+    use crate::state_machine::{self, NewPayment, Start};
+    use chrono::NaiveDate;
+
+    fn d(s: &str) -> Decimal {
+        Decimal::from_str(s).unwrap()
+    }
+
+    fn at() -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 11, 29)
+            .unwrap()
+            .and_hms_micro_opt(13, 42, 15, 403_030)
+            .unwrap()
+    }
+
+    fn opened(start: Start) -> Payment {
+        state_machine::open(
+            NewPayment {
+                id: Uuid::nil(),
+                order_id: 42,
+                username: "client".into(),
+                amount: d("12.50"),
+                currency: "USD".into(),
+                card_brand: CardBrand::Mastercard,
+                card_last4: "4444".into(),
+                correlation_request_id: None,
+                traceparent: None,
+            },
+            start,
+            at(),
+        )
+    }
+
+    #[test]
+    fn every_status_round_trips_through_its_name() {
+        for status in PaymentStatus::ALL {
+            assert_eq!(PaymentStatus::parse(status.as_str()), Some(status));
+            assert_eq!(status.to_string(), status.as_str());
+            assert_eq!(
+                serde_json::to_value(status).unwrap(),
+                serde_json::json!(status.as_str())
+            );
+        }
+        assert_eq!(PaymentStatus::parse(""), None);
+        assert_eq!(PaymentStatus::parse("CAPTURED "), None);
+    }
+
+    #[test]
+    fn every_brand_and_settlement_round_trips_through_its_name() {
+        for brand in [
+            CardBrand::Visa,
+            CardBrand::Mastercard,
+            CardBrand::Amex,
+            CardBrand::Other,
+        ] {
+            assert_eq!(CardBrand::parse(brand.as_str()), Some(brand));
+            assert_eq!(brand.to_string(), brand.as_str());
+            assert_eq!(
+                serde_json::to_value(brand).unwrap(),
+                serde_json::json!(brand.as_str())
+            );
+        }
+        assert_eq!(CardBrand::parse("visa"), None);
+        for settlement in [Settlement::Capture, Settlement::Timeout] {
+            assert_eq!(Settlement::parse(settlement.as_str()), Some(settlement));
+        }
+        assert_eq!(Settlement::parse("capture"), None);
+    }
+
+    #[test]
+    fn cents_handle_ties_tiny_and_large_amounts() {
+        assert_eq!(cents(d("2.675")).to_string(), "2.68");
+        assert_eq!(cents(d("2.665")).to_string(), "2.67");
+        assert_eq!(cents(d("-0.005")).to_string(), "-0.01");
+        assert_eq!(cents(d("0.004")).to_string(), "0.00");
+        assert_eq!(cents(d("0.1")).to_string(), "0.10");
+        assert_eq!(cents(d("0")).to_string(), "0.00");
+        assert_eq!(
+            cents(d("99999999999999999999.999")).to_string(),
+            "100000000000000000000.00"
+        );
+    }
+
+    #[test]
+    fn the_dto_keeps_javas_field_order_nulls_and_scale() {
+        let json = serde_json::to_string(&PaymentDto::from(&opened(Start::Captured))).unwrap();
+        assert_eq!(
+            json,
+            concat!(
+                r#"{"id":"00000000-0000-0000-0000-000000000000","orderId":42,"status":"CAPTURED","#,
+                r#""amount":12.50,"currency":"USD","cardBrand":"MASTERCARD","cardLast4":"4444","#,
+                r#""failureCode":null,"failureMessage":null,"nextAction":null,"refundedAmount":0.00,"#,
+                r#""createdAt":"2026-11-29T13:42:15.40303","updatedAt":"2026-11-29T13:42:15.40303"}"#
+            )
+        );
+    }
+
+    #[test]
+    fn only_a_payment_awaiting_three_ds_has_a_next_action() {
+        let waiting = PaymentDto::from(&opened(Start::RequiresAction { deadline: at() }));
+        assert_eq!(
+            serde_json::to_value(&waiting).unwrap()["nextAction"],
+            serde_json::json!({
+                "type": "THREE_DS_CHALLENGE",
+                "hint": "Enter code 123456 to approve; any other code fails"
+            })
+        );
+        let failed = PaymentDto::from(&opened(Start::Failed {
+            code: "CARD_DECLINED".into(),
+            message: "Your card was declined".into(),
+        }));
+        assert_eq!(failed.next_action, None);
+        assert_eq!(failed.failure_code.as_deref(), Some("CARD_DECLINED"));
+        let processing = PaymentDto::from(&opened(Start::Processing {
+            settlement: Settlement::Capture,
+            at: at(),
+        }));
+        assert_eq!(processing.next_action, None);
+    }
+
+    #[test]
+    fn the_page_dto_uses_camel_case() {
+        let page = PageDto {
+            content: vec![1, 2],
+            page_number: 0,
+            page_size: 20,
+            total_elements: 2,
+            total_pages: 1,
+        };
+        assert_eq!(
+            serde_json::to_string(&page).unwrap(),
+            r#"{"content":[1,2],"pageNumber":0,"pageSize":20,"totalElements":2,"totalPages":1}"#
+        );
+    }
+
+    #[test]
+    fn saving_bumps_the_version() {
+        let mut payment = opened(Start::Captured);
+        assert_eq!(payment.version(), 0);
+        payment.saved();
+        payment.saved();
+        assert_eq!(payment.version(), 2);
+    }
 }
