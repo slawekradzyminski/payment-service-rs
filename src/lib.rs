@@ -1,8 +1,7 @@
 //! payment-service in Rust: simulated card payments for the Awesome Testing stack (a fake card
 //! provider with deterministic test cards, 3-D Secure, asynchronous settlement, signed result
-//! notifications to the backend and card refunds from the backend's commerce events). A port of
-//! the Java service with the same HTTP contract, database schema and backend calls; see
-//! `PORTING.md` for the deliberate differences.
+//! notifications to the backend and card refunds from the backend's commerce events). See
+//! `README.md` for the module map and design notes.
 
 pub mod app;
 pub mod backend;

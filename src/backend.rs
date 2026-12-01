@@ -91,7 +91,7 @@ impl InternalOrder {
     }
 }
 
-/// Jackson's `Instant`: an ISO-8601 instant or offset date-time, or epoch seconds.
+/// An instant: an ISO-8601 instant or offset date-time, or epoch seconds (fraction allowed).
 fn instant(value: Option<&Value>) -> Result<Option<DateTime<Utc>>, lenient::TypeError> {
     let error = |_| lenient::TypeError;
     match value {
@@ -139,7 +139,7 @@ pub struct FeedEvent {
 }
 
 impl FeedEvent {
-    /// Binds one event object as Jackson binds the Java record.
+    /// Binds one event object, with the lenient scalar coercions of [`lenient`].
     ///
     /// # Errors
     /// The value is not an object or a field has the wrong type.
@@ -166,7 +166,7 @@ impl FeedEvent {
     }
 }
 
-/// A UUID in its canonical 36-character form, any case (Jackson's `UUIDDeserializer`).
+/// A UUID in its canonical 36-character form, any case.
 #[must_use]
 pub fn parse_uuid(text: &str) -> Option<Uuid> {
     (text.len() == 36)
@@ -594,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn order_snapshots_are_read_like_jackson_reads_them() {
+    fn order_snapshots_accept_lenient_scalars() {
         let order = InternalOrder::from_json(&json!({
             "id": 42, "username": "client", "status": "PENDING", "totalAmount": 126,
             "amountDue": "100.10", "reservationExpiresAt": "2026-11-29T10:00:00.123Z", "items": []

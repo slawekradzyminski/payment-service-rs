@@ -1,9 +1,9 @@
-//! Jackson's default scalar coercions, so request bodies and backend snapshots are read exactly as
-//! the Java service reads them: numbers may arrive as strings (`"12"`), floats are truncated to
-//! integers (`2035.7` is `2035`), numbers and booleans are accepted as text, an empty string is
-//! `null` for a number, and an explicit `null` is the same as a missing field. Anything else
-//! (an object where a scalar belongs, `true` for a number, `"abc"` for a number) is a type error,
-//! which the Java service answers as "Malformed JSON request".
+//! Lenient scalar coercions for request bodies and backend snapshots, which clients rely on:
+//! numbers may arrive as strings (`"12"`), floats are truncated to integers (`2035.7` is `2035`),
+//! numbers and booleans are accepted as text, an empty string is `null` for a number, and an
+//! explicit `null` is the same as a missing field. Anything else (an object where a scalar
+//! belongs, `true` for a number, `"abc"` for a number) is a type error, answered as "Malformed
+//! JSON request".
 
 use std::str::FromStr;
 
@@ -58,7 +58,7 @@ pub fn string(value: Option<&Value>) -> Result<Option<String>, TypeError> {
     }
 }
 
-/// `BigDecimal` binding.
+/// A decimal: a JSON number or a numeric string.
 ///
 /// # Errors
 /// The value is not a number or a string holding one.
@@ -87,10 +87,10 @@ pub fn parse_decimal(text: &str) -> Result<Decimal, TypeError> {
         .map_err(|_| TypeError)
 }
 
-/// Java's `UUID.fromString`, which also accepts short groups (`1-2-3-4-5`): five dash-separated
+/// A loosely formatted UUID that also accepts short groups (`1-2-3-4-5`): five dash-separated
 /// hex groups, at most 36 characters, each group masked to its width.
 #[must_use]
-pub fn java_uuid(text: &str) -> Option<uuid::Uuid> {
+pub fn parse_loose_uuid(text: &str) -> Option<uuid::Uuid> {
     if text.len() > 36 {
         return None;
     }
@@ -112,7 +112,7 @@ pub fn java_uuid(text: &str) -> Option<uuid::Uuid> {
     Some(uuid::Uuid::from_u64_pair(most, least))
 }
 
-/// A JSON number's text as a truncated 64-bit integer (Jackson's `ACCEPT_FLOAT_AS_INT`).
+/// A JSON number's text as a 64-bit integer, any fraction truncated.
 fn number_to_i64(text: &str) -> Result<i64, TypeError> {
     if let Ok(exact) = text.parse::<i64>() {
         return Ok(exact);
@@ -152,17 +152,17 @@ mod tests {
     }
 
     #[test]
-    fn uuids_are_parsed_like_java() {
+    fn uuids_accept_canonical_and_short_groups() {
         let canonical = "4447cd2c-cda1-4ed9-aa56-d1949a686cd5";
-        assert_eq!(java_uuid(canonical).unwrap().to_string(), canonical);
+        assert_eq!(parse_loose_uuid(canonical).unwrap().to_string(), canonical);
         assert_eq!(
-            java_uuid("4447CD2C-CDA1-4ED9-AA56-D1949A686CD5")
+            parse_loose_uuid("4447CD2C-CDA1-4ED9-AA56-D1949A686CD5")
                 .unwrap()
                 .to_string(),
             canonical
         );
         assert_eq!(
-            java_uuid("1-2-3-4-5").unwrap().to_string(),
+            parse_loose_uuid("1-2-3-4-5").unwrap().to_string(),
             "00000001-0002-0003-0004-000000000005"
         );
         for invalid in [
@@ -173,7 +173,7 @@ mod tests {
             "g-2-3-4-5",
             &format!("{canonical}0"),
         ] {
-            assert_eq!(java_uuid(invalid), None, "{invalid}");
+            assert_eq!(parse_loose_uuid(invalid), None, "{invalid}");
         }
     }
 
@@ -263,20 +263,20 @@ mod tests {
     }
 
     #[test]
-    fn java_uuid_masks_wide_groups_and_refuses_bad_input() {
-        // Java masks each group to its width: a nine-digit first group loses its top digit.
+    fn loose_uuid_masks_wide_groups_and_refuses_bad_input() {
+        // Each group is masked to its width: a nine-digit first group loses its top digit.
         assert_eq!(
-            java_uuid("100000001-0-0-0-0").unwrap().to_string(),
+            parse_loose_uuid("100000001-0-0-0-0").unwrap().to_string(),
             "00000001-0000-0000-0000-000000000000"
         );
         assert_eq!(
-            java_uuid("0-10001-0-0-0").unwrap().to_string(),
+            parse_loose_uuid("0-10001-0-0-0").unwrap().to_string(),
             "00000000-0001-0000-0000-000000000000"
         );
-        assert_eq!(java_uuid("0-0-0-0-12345678901234567"), None);
-        assert_eq!(java_uuid(""), None);
-        assert_eq!(java_uuid("+1-2-3-4-5"), None);
-        assert_eq!(java_uuid("1-2-3-4- 5"), None);
-        assert_eq!(java_uuid("1-2-3-4-é"), None);
+        assert_eq!(parse_loose_uuid("0-0-0-0-12345678901234567"), None);
+        assert_eq!(parse_loose_uuid(""), None);
+        assert_eq!(parse_loose_uuid("+1-2-3-4-5"), None);
+        assert_eq!(parse_loose_uuid("1-2-3-4- 5"), None);
+        assert_eq!(parse_loose_uuid("1-2-3-4-é"), None);
     }
 }

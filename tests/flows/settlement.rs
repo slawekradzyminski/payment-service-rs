@@ -1,4 +1,4 @@
-//! Asynchronous settlement (Java `SettlementFlowTest`, `SettlementJobTest`).
+//! Asynchronous settlement.
 
 use chrono::TimeDelta;
 

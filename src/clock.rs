@@ -1,6 +1,6 @@
 //! The payment clock: server-local time truncated to microseconds, the precision PostgreSQL
 //! `timestamp(6)` keeps, so a timestamp in a 201 response equals the stored one every later
-//! read returns (the Java service's `ClockConfig.microsecondClock`).
+//! read returns.
 
 use std::sync::Mutex;
 
@@ -10,7 +10,7 @@ pub trait Clock: Send + Sync {
     /// The current instant, truncated to microseconds.
     fn instant(&self) -> DateTime<Utc>;
 
-    /// Server-local date and time (`LocalDateTime.now(clock)`), truncated to microseconds.
+    /// Server-local date and time, truncated to microseconds.
     fn now(&self) -> NaiveDateTime {
         self.instant().with_timezone(&Local).naive_local()
     }
@@ -26,7 +26,7 @@ impl Clock for SystemClock {
     }
 }
 
-/// A clock tests move by hand (the Java tests' `MutableClock`).
+/// A clock tests move by hand.
 #[derive(Debug)]
 pub struct MutableClock {
     current: Mutex<DateTime<Utc>>,
@@ -69,7 +69,7 @@ fn truncate_to_micros(instant: DateTime<Utc>) -> DateTime<Utc> {
         .unwrap_or(instant)
 }
 
-/// Jackson's `LocalDateTime` format: ISO-8601 without zone, seconds always present and the
+/// The API's date-time format: ISO-8601 without zone, seconds always present and the
 /// fraction without trailing zeros (`2026-11-29T13:42:15.40303`).
 #[must_use]
 pub fn format_local(value: &NaiveDateTime) -> String {
@@ -82,7 +82,7 @@ pub fn format_local(value: &NaiveDateTime) -> String {
     format!("{base}.{}", fraction.trim_end_matches('0'))
 }
 
-/// Spring Boot's error-body timestamp: UTC with milliseconds (`2026-11-29T13:42:03.232Z`).
+/// The error-body timestamp: UTC with milliseconds (`2026-11-29T13:42:03.232Z`).
 #[must_use]
 pub fn format_error_timestamp(value: &DateTime<Utc>) -> String {
     value.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
@@ -106,7 +106,7 @@ mod tests {
     }
 
     #[test]
-    fn local_date_times_are_formatted_like_jackson() {
+    fn local_date_times_drop_trailing_fraction_zeros() {
         let date = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
         let at = |h, m, s, micro| date.and_hms_micro_opt(h, m, s, micro).unwrap();
         assert_eq!(

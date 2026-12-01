@@ -1,4 +1,4 @@
-//! Correlation ids across hops and persisted hand-offs (Java `CorrelationFlowTest`).
+//! Correlation ids across hops and persisted hand-offs.
 
 use chrono::TimeDelta;
 use serde_json::json;

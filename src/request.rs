@@ -1,5 +1,5 @@
-//! Request bodies and parameters, read and validated the way Spring MVC, Jackson and Bean
-//! Validation do in the Java service: the same error bodies, field names and messages.
+//! Request bodies and parameters: lenient binding, validation per field, and stable error bodies,
+//! field names and messages.
 
 use std::collections::BTreeMap;
 
@@ -16,7 +16,7 @@ fn malformed() -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, MALFORMED_JSON)
 }
 
-/// The JSON body of a `@RequestBody` parameter: 415 for a content type other than JSON (or a
+/// A JSON request body: 415 for a content type other than JSON (or a
 /// non-empty body without one), 400 "Malformed JSON request" for an empty or unreadable body.
 ///
 /// # Errors
@@ -49,7 +49,7 @@ pub fn json_body(headers: &HeaderMap, body: &[u8]) -> Result<Map<String, Value>,
     }
 }
 
-/// Java's `String.trim().isEmpty()` (Hibernate Validator's `@NotBlank`).
+/// Blank after trimming control characters and ASCII spaces (`<= U+0020`); other whitespace counts.
 fn blank(text: &str) -> bool {
     text.chars().all(|c| c <= ' ')
 }
@@ -82,7 +82,7 @@ struct RawCard {
     holder_name: Option<String>,
 }
 
-/// `CreatePaymentDto` with `@Valid`: binding errors are "Malformed JSON request", constraint
+/// The create-payment body: binding errors are "Malformed JSON request", constraint
 /// violations a map of field paths (`card.number`) to messages.
 ///
 /// # Errors
@@ -201,12 +201,12 @@ fn invalid_value(name: &str) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid value for {name}"))
 }
 
-/// A `UUID` path variable (Spring trims it and parses it with `UUID.fromString`).
+/// A `UUID` path variable, trimmed and parsed loosely ([`lenient::parse_loose_uuid`]).
 ///
 /// # Errors
 /// 400 "Invalid value for {name}".
 pub fn uuid_path(value: &str, name: &str) -> Result<Uuid, ApiError> {
-    lenient::java_uuid(value.trim()).ok_or_else(|| invalid_value(name))
+    lenient::parse_loose_uuid(value.trim()).ok_or_else(|| invalid_value(name))
 }
 
 /// A `Long` path variable.
@@ -214,11 +214,11 @@ pub fn uuid_path(value: &str, name: &str) -> Result<Uuid, ApiError> {
 /// # Errors
 /// 400 "Invalid value for {name}".
 pub fn long_path(value: &str, name: &str) -> Result<i64, ApiError> {
-    parse_java_integer(value.trim()).ok_or_else(|| invalid_value(name))
+    parse_integer_param(value.trim()).ok_or_else(|| invalid_value(name))
 }
 
-/// `NumberUtils.parseNumber`: decimal with an optional sign, or hex with `0x`, `0X` or `#`.
-fn parse_java_integer(text: &str) -> Option<i64> {
+/// An integer parameter: decimal with an optional sign, or hex with `0x`, `0X` or `#`.
+fn parse_integer_param(text: &str) -> Option<i64> {
     let (negative, digits) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
         Some(b'+') => (false, &text[1..]),
@@ -240,7 +240,7 @@ fn parse_java_integer(text: &str) -> Option<i64> {
     i64::try_from(if negative { -magnitude } else { magnitude }).ok()
 }
 
-/// The admin list's query parameters, after Spring's conversion.
+/// The admin list's query parameters.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AdminQuery {
     pub status: Option<PaymentStatus>,
@@ -254,7 +254,7 @@ pub struct AdminQuery {
 /// # Errors
 /// 400 "Invalid value for {name}".
 pub fn admin_query(pairs: &[(String, String)]) -> Result<AdminQuery, ApiError> {
-    // A repeated parameter binds its first value, as Spring converts String[] to a scalar.
+    // A repeated parameter binds its first value.
     let value = |name: &str| -> Option<String> {
         pairs
             .iter()
@@ -270,7 +270,7 @@ pub fn admin_query(pairs: &[(String, String)]) -> Result<AdminQuery, ApiError> {
         match value(name).map(|s| s.trim().to_owned()) {
             None => Ok(default),
             Some(text) if text.is_empty() => Ok(default),
-            Some(text) => parse_java_integer(&text)
+            Some(text) => parse_integer_param(&text)
                 .filter(|n| i32::try_from(*n).is_ok())
                 .ok_or_else(|| invalid_value(name)),
         }
@@ -337,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn jackson_coercions_are_accepted_and_type_errors_are_malformed() {
+    fn lenient_coercions_are_accepted_and_type_errors_are_malformed() {
         let ok = create_payment(&object(&json!({"orderId": "112", "card": {"number": 4_242_424_242_424_242_i64, "expiryMonth": "12", "expiryYear": 2035.7, "cvc": 987, "holderName": "P", "extra": 1}}))).unwrap();
         assert_eq!(
             (ok.order_id, ok.card.expiry_year, ok.card.cvc.as_str()),
@@ -402,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn path_variables_are_converted_like_spring() {
+    fn path_variables_are_trimmed_and_converted() {
         assert!(uuid_path("00000000-0000-0000-0000-000000000001", "id").is_ok());
         assert_eq!(uuid_path("abc", "id").unwrap_err(), invalid_value("id"));
         assert_eq!(long_path("42", "orderId").unwrap(), 42);
@@ -570,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn blank_follows_java_trim_so_a_no_break_space_is_not_blank() {
+    fn blank_trims_ascii_only_so_a_no_break_space_is_not_blank() {
         assert_eq!(
             card_error("holderName", json!("\t\n\r ")).as_deref(),
             Some("Holder name is required")
@@ -694,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn long_path_variables_accept_java_number_syntax() {
+    fn long_path_variables_accept_signs_and_hex() {
         let ok = |text: &str| long_path(text, "orderId").unwrap();
         assert_eq!(ok(" 7 "), 7);
         assert_eq!(ok("#ff"), 255);
@@ -738,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn admin_query_numbers_use_java_syntax_within_32_bits() {
+    fn admin_query_numbers_accept_signs_and_hex_within_32_bits() {
         let q = |pairs: &[(&str, &str)]| {
             admin_query(
                 &pairs

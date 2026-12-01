@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boots the payment-service image against a real Postgres and checks that the
-# native binary migrates the schema, validates backend-style RS256 JWTs against
-# a JWKS, takes card payments (JPA writes, outbox, signed result notification,
+# binary migrates the schema, validates backend-style RS256 JWTs against
+# a JWKS, takes card payments (database writes, outbox, signed result notification,
 # scheduled settlement), books card refunds from the backend event feed and
 # serves health, metrics and OpenAPI. Instead of a backend, a busybox nc stub
 # publishes the JWKS at /internal/v1/jwks.json, answers GET /internal/v1/orders/{id}
@@ -13,21 +13,21 @@
 # Order 106's reservation has expired (409 "Order reservation expired"). With SMOKE_TRACING=1 the
 # app runs with TRACING_ENABLED=true and exports its spans over OTLP HTTP to the stub
 # (POST /v1/traces); every other check is the same, since tracing keeps the trace ids.
-#   scripts/native-smoke.sh payment-service:native
-#   SMOKE_TRACING=1 scripts/native-smoke.sh payment-service:native
+#   scripts/container-smoke.sh payment-service-rs:local
+#   SMOKE_TRACING=1 scripts/container-smoke.sh payment-service-rs:local
 set -euo pipefail
 
-IMAGE="${1:?usage: native-smoke.sh IMAGE}"
+IMAGE="${1:?usage: container-smoke.sh IMAGE}"
 BUSYBOX_IMAGE="busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
 POSTGRES_IMAGE="postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777"
 RUN_ID="payment-rs-smoke-$$"
 NETWORK="$RUN_ID"
 PORT="${SMOKE_PORT:-17104}"
-SERVICE_TOKEN="native-smoke-service-token"
+SERVICE_TOKEN="container-smoke-service-token"
 TRACE_ID="4bf92f3577b34da6a3ce929d0e0e4736"
 CALLER_SPAN="00f067aa0ba902b7"
 CANCEL_TRACE_ID="0af7651916cd43dd8448eb211c80319c"
-WEBHOOK_SECRET="native-smoke-webhook-secret"
+WEBHOOK_SECRET="container-smoke-webhook-secret"
 TRACING="${SMOKE_TRACING:-0}"
 
 cleanup() {
@@ -53,7 +53,7 @@ hex_b64url() { tr -d '\n' | perl -e 'local $/; print pack("H*", <STDIN>)' | b64u
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$WORK/key.pem" 2>/dev/null
 MODULUS=$(openssl rsa -in "$WORK/key.pem" -noout -modulus | cut -d= -f2 | hex_b64url)
 EXPONENT=$(printf '010001' | hex_b64url)
-KID="native-smoke-key"
+KID="container-smoke-key"
 mkdir -p "$WORK/srv"
 printf '{"keys":[{"kty":"RSA","use":"sig","alg":"RS256","kid":"%s","n":"%s","e":"%s"}]}' \
   "$KID" "$MODULUS" "$EXPONENT" > "$WORK/srv/jwks.json"
@@ -342,4 +342,4 @@ else
 fi
 
 docker stats --no-stream --format 'memory: {{.MemUsage}}' "$RUN_ID-app"
-echo "native smoke test passed"
+echo "container smoke test passed"

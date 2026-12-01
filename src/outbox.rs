@@ -37,7 +37,8 @@ const ERROR_LENGTH: usize = 500;
 const FAILURE_MESSAGE_LENGTH: usize = 255;
 pub const SPAN_NAME: &str = "dispatch payment-result";
 
-/// Body of `POST /internal/v1/orders/{orderId}/payment`, in the Java field order, nulls included.
+/// Body of `POST /internal/v1/orders/{orderId}/payment`, nulls included; the field order is part
+/// of the signed bytes.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PaymentResultRequest<'a> {
@@ -469,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn the_result_payload_keeps_javas_field_order_scale_and_nulls() {
+    fn the_result_payload_keeps_field_order_scale_and_nulls() {
         let request = PaymentResultRequest {
             request_id: Uuid::nil(),
             payment_id: Uuid::from_u128(1),

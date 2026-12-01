@@ -1,4 +1,4 @@
-//! `POST /api/v1/payments` (Java `CreatePaymentFlowTest`).
+//! `POST /api/v1/payments`.
 
 use serde_json::json;
 

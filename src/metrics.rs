@@ -1,6 +1,5 @@
 //! `/actuator/prometheus`: the metrics the stack's dashboards and the outbox convention (ADR 3)
-//! read, with Micrometer's names and labels. JVM, Tomcat and executor metrics have no Rust
-//! counterpart and are left out.
+//! read. Metric names and labels are kept stable for those dashboards.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -8,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// How long a recorded maximum stays visible (Micrometer's default expiry).
+/// How long a recorded maximum stays visible.
 const MAX_WINDOW: Duration = Duration::from_secs(120);
 
 #[derive(Debug)]
@@ -249,7 +248,7 @@ fn render_labels(labels: &[(&'static str, String)]) -> String {
     format!("{{{}}}", inner.join(","))
 }
 
-/// Micrometer writes every gauge as a double (`2.0`).
+/// Every gauge is written as a double (`2.0`), as the dashboards expect.
 fn number(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e15 {
         format!("{value:.1}")
@@ -258,7 +257,7 @@ fn number(value: f64) -> String {
     }
 }
 
-/// Micrometer's outcome tag.
+/// The `outcome` label from the status class.
 #[must_use]
 pub fn outcome(status: u16) -> &'static str {
     match status {
@@ -276,7 +275,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_outbox_metrics_use_micrometers_names() {
+    fn the_outbox_metrics_keep_their_dashboard_names() {
         let metrics = Metrics::new();
         metrics.outbox_given_up();
         let pool = PoolSnapshot {

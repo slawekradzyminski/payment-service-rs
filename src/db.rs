@@ -1,5 +1,4 @@
-//! The connection pool and every query. Tables and columns are the Flyway schema's; queries mirror
-//! the Java repositories (Spring Data methods and their JPQL).
+//! The connection pool and every query against the schema in `migrations/`.
 
 use std::time::Duration;
 
@@ -25,8 +24,8 @@ pub fn connect_options(config: &DbConfig) -> PgConnectOptions {
         .options([("search_path", config.schema.as_str())])
 }
 
-/// A small pool, as the Java service's (`maximum-pool-size: 3`, `minimum-idle: 1`): the
-/// backend's Postgres is shared and memory-capped.
+/// A small pool (at most 3 connections, 1 idle): the backend's Postgres is shared and
+/// memory-capped.
 #[must_use]
 pub fn pool(config: &DbConfig) -> PgPool {
     PgPoolOptions::new()
@@ -228,7 +227,7 @@ pub async fn insert_payment(conn: &mut PgConnection, p: &Payment) -> Result<(), 
     Ok(())
 }
 
-/// Saves a changed payment with the optimistic-lock check (`@Version`): bumps `version` on
+/// Saves a changed payment with the optimistic-lock check: bumps `version` on
 /// success, fails with [`StoreError::OptimisticLock`] when another update came first.
 pub async fn update_payment(conn: &mut PgConnection, p: &mut Payment) -> Result<(), StoreError> {
     let updated = sqlx::query(

@@ -236,7 +236,7 @@ impl Payment {
         self.settle_at
     }
 
-    /// Optimistic-lock version (Hibernate `@Version`): 0 on insert, +1 on every update.
+    /// Optimistic-lock version: 0 on insert, +1 on every update.
     #[must_use]
     pub fn version(&self) -> i64 {
         self.version
@@ -248,7 +248,7 @@ impl Payment {
     }
 }
 
-/// `BigDecimal.setScale(2, RoundingMode.HALF_UP)`.
+/// Rounds half away from zero to cents and keeps two decimals.
 #[must_use]
 pub fn cents(amount: Decimal) -> Decimal {
     let mut rounded = amount.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
@@ -256,7 +256,7 @@ pub fn cents(amount: Decimal) -> Decimal {
     rounded
 }
 
-/// Serializes a decimal as a JSON number with its scale (`42.50`), as Jackson writes `BigDecimal`.
+/// Serializes a decimal as a JSON number with its scale (`42.50`).
 ///
 /// # Errors
 /// Never in practice; the error type is the serializer's.
@@ -287,7 +287,8 @@ impl NextAction {
     }
 }
 
-/// The public view of a payment; field order and null handling as Jackson writes the Java record.
+/// The public view of a payment; absent optional fields are serialised as null, in a fixed
+/// field order clients rely on.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaymentDto {
@@ -460,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dto_keeps_javas_field_order_nulls_and_scale() {
+    fn the_dto_keeps_field_order_nulls_and_scale() {
         let json = serde_json::to_string(&PaymentDto::from(&opened(Start::Captured))).unwrap();
         assert_eq!(
             json,

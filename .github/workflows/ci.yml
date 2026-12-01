@@ -38,7 +38,7 @@ jobs:
       - name: Build runtime image
         run: docker build --tag payment-service-rs:ci .
       - name: Verify the container contract
-        # The Java service's native smoke test, ported: Postgres, a busybox backend stub, ECS logs.
+        # Postgres, a busybox backend stub, ECS logs.
         run: ./scripts/container-smoke.sh payment-service-rs:ci
       - name: Verify the container contract with tracing on
         run: SMOKE_TRACING=1 ./scripts/container-smoke.sh payment-service-rs:ci

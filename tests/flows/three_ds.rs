@@ -1,4 +1,4 @@
-//! 3-D Secure answers and expiry (Java `ThreeDsFlowTest`, `ThreeDsExpiryFlowTest`).
+//! 3-D Secure answers and expiry.
 
 use chrono::TimeDelta;
 use serde_json::json;

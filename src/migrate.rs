@@ -1,13 +1,12 @@
-//! Runs the Java service's Flyway migrations (`migrations/V*__*.sql`, byte for byte the same
-//! files) and keeps Flyway's own history table, `flyway_schema_history`, with Flyway's checksums.
-//! The Rust and the Java service can therefore replace each other on the same database in either
-//! direction: each sees the other's migrations as applied. `sqlx::migrate!` would keep its own
-//! `_sqlx_migrations` table and try to create the existing tables again.
+//! Runs the migrations in `migrations/V*__*.sql` and records them in a Flyway-format history
+//! table, `flyway_schema_history`, with Flyway's checksums, so databases migrated earlier keep
+//! working. `sqlx::migrate!` would keep its own `_sqlx_migrations` table and try to create the
+//! existing tables again.
 //!
-//! Flyway's rules that matter here: the schema is created when missing (recorded as a `SCHEMA`
-//! row of rank 0), every migration runs in its own transaction together with its history row, an
-//! applied migration whose checksum differs or that failed stops the start, and applied versions
-//! newer than the newest local one are ignored (`ignoreMigrationPatterns=*:future`).
+//! The rules: the schema is created when missing (recorded as a `SCHEMA` row of rank 0), every
+//! migration runs in its own transaction together with its history row, an applied migration
+//! whose checksum differs or that failed stops the start, and applied versions newer than the
+//! newest local one are ignored.
 
 use std::time::Instant;
 
@@ -34,7 +33,7 @@ impl Migration {
 #[must_use]
 #[expect(
     clippy::cast_possible_wrap,
-    reason = "Flyway stores the unsigned CRC as a Java int"
+    reason = "the history table stores the unsigned CRC as a signed 32-bit int"
 )]
 pub fn flyway_checksum(sql: &str) -> i32 {
     let mut crc = crc32fast::Hasher::new();
@@ -42,8 +41,8 @@ pub fn flyway_checksum(sql: &str) -> i32 {
     for line in text.split('\n') {
         crc.update(line.strip_suffix('\r').unwrap_or(line).as_bytes());
     }
-    // `split` yields an empty last line for a trailing newline; Java's readLine does not, and
-    // an empty line adds nothing to the CRC either way.
+    // `split` yields an empty last line for a trailing newline; an empty line adds nothing to
+    // the CRC.
     crc.finalize() as i32
 }
 
@@ -268,8 +267,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn checksums_equal_the_ones_flyway_recorded_for_the_java_service() {
-        // installed_rank 1-4 of flyway_schema_history written by payment-service 1.4.1
+    fn checksums_equal_the_recorded_history() {
+        // installed_rank 1-4 of a production flyway_schema_history
         let expected = [1_164_699_294, 582_711_440, -227_795_675, -1_914_717_681];
         let actual: Vec<i32> = migrations().iter().map(Migration::checksum).collect();
         assert_eq!(actual, expected);

@@ -1,4 +1,4 @@
-//! An in-memory stand-in for the backend's internal API (the Java tests' `FakeBackend`): JWKS,
+//! An in-memory stand-in for the backend's internal API: JWKS,
 //! order snapshots, the payment-result rules of the contract (signature check, idempotency per
 //! requestId, the amount-due check, 409 "Order is not payable") and an event feed. It runs as
 //! a real HTTP server, so the service's own `BackendClient` is exercised too, and records every

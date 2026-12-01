@@ -429,7 +429,7 @@ pub async fn all(
     })
 }
 
-/// Pages of `size` needed for `total` rows (Spring Data's `getTotalPages`). Signed `div_ceil` is
+/// Pages of `size` needed for `total` rows. Signed `div_ceil` is
 /// not stable, so the (never negative) counts go through `u64`.
 fn total_pages(total: i64, size: i64) -> i64 {
     match (u64::try_from(total), u64::try_from(size)) {
