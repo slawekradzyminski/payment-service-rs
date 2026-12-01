@@ -442,4 +442,59 @@ mod tests {
         assert_eq!(truncate(&"é".repeat(600)).chars().count(), 500);
         assert_eq!(truncate("short"), "short");
     }
+
+    #[test]
+    fn negative_attempt_counts_use_the_first_backoff() {
+        assert_eq!(backoff(-5), Duration::from_secs(30));
+        assert_eq!(backoff(i32::MAX), Duration::from_mins(30));
+        assert_eq!(backoff(MAX_ATTEMPTS), Duration::from_mins(30));
+    }
+
+    #[test]
+    fn a_void_message_of_exactly_255_characters_is_kept_whole() {
+        let room = 255 - void_message("").chars().count();
+        let fits = void_message(&"é".repeat(room));
+        assert_eq!(fits.chars().count(), 255);
+        assert!(fits.ends_with("the capture was voided"));
+        let cut = void_message(&"é".repeat(room + 1));
+        assert_eq!(cut.chars().count(), 255);
+        assert!(cut.ends_with("vo..."), "{cut}");
+    }
+
+    #[test]
+    fn truncation_counts_characters_not_bytes() {
+        assert_eq!(truncate(""), "");
+        assert_eq!(truncate(&"😀".repeat(500)), "😀".repeat(500));
+        assert_eq!(truncate(&"a".repeat(501)).len(), 500);
+    }
+
+    #[test]
+    fn the_result_payload_keeps_javas_field_order_scale_and_nulls() {
+        let request = PaymentResultRequest {
+            request_id: Uuid::nil(),
+            payment_id: Uuid::from_u128(1),
+            status: "CAPTURED",
+            amount: rust_decimal::Decimal::new(12_600, 2),
+            currency: "USD",
+            failure_code: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&request).unwrap(),
+            concat!(
+                r#"{"requestId":"00000000-0000-0000-0000-000000000000","#,
+                r#""paymentId":"00000000-0000-0000-0000-000000000001","status":"CAPTURED","#,
+                r#""amount":126.00,"currency":"USD","failureCode":null}"#
+            )
+        );
+        let failed = PaymentResultRequest {
+            status: "FAILED",
+            failure_code: Some("CARD_DECLINED"),
+            ..request
+        };
+        assert!(
+            serde_json::to_string(&failed)
+                .unwrap()
+                .ends_with(r#""failureCode":"CARD_DECLINED"}"#)
+        );
+    }
 }

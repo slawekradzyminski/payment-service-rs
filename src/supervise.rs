@@ -191,4 +191,24 @@ mod tests {
         assert_eq!(starts.load(Ordering::SeqCst), 3);
         jobs.shutdown().await;
     }
+
+    #[test]
+    fn panic_messages_of_every_payload_type() {
+        let text: Box<dyn Any + Send> = Box::new("literal");
+        assert_eq!(panic_message(text.as_ref()), "literal");
+        let owned: Box<dyn Any + Send> = Box::new(String::from("owned"));
+        assert_eq!(panic_message(owned.as_ref()), "owned");
+        let other: Box<dyn Any + Send> = Box::new(42_u8);
+        assert_eq!(panic_message(other.as_ref()), "non-text panic payload");
+    }
+
+    #[test]
+    fn a_reset_in_the_middle_starts_over() {
+        let mut backoff = Backoff::default();
+        backoff.next_delay();
+        backoff.next_delay();
+        backoff.reset();
+        let delays: Vec<u64> = (0..3).map(|_| backoff.next_delay().as_secs()).collect();
+        assert_eq!(delays, [1, 2, 4]);
+    }
 }

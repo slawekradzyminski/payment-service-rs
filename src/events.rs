@@ -483,4 +483,136 @@ mod tests {
             );
         }
     }
+
+    const REQUEST: &str = "00000000-0000-0000-0000-00000000a001";
+
+    fn data(extra: &Value) -> Value {
+        let mut data = json!({"requestId": REQUEST, "orderId": 1, "amount": 1});
+        for (key, value) in extra.as_object().unwrap() {
+            data[key] = value.clone();
+        }
+        data
+    }
+
+    fn malformed_message(data: Value) -> String {
+        match refund_request(&event(data, None)).unwrap_err() {
+            EventError::Malformed(message) => message,
+            EventError::Store(error) => panic!("expected malformed, got {error}"),
+        }
+    }
+
+    #[test]
+    fn reasons_are_cut_at_255_utf16_units_without_splitting_a_character() {
+        let reason = |text: String| {
+            refund_request(&event(data(&json!({"reason": text})), None))
+                .unwrap()
+                .reason
+                .unwrap()
+        };
+        let fits = format!("a{}", "😀".repeat(127));
+        assert_eq!(reason(fits.clone()), fits);
+        let cut = reason(format!("aa{}", "😀".repeat(127)));
+        assert_eq!(cut, format!("aa{}", "😀".repeat(126)));
+        assert_eq!(cut.encode_utf16().count(), 254);
+        assert_eq!(reason("ż".repeat(300)).chars().count(), 255);
+        assert_eq!(reason(String::new()), "");
+    }
+
+    #[test]
+    fn scalar_reasons_become_text_and_structured_ones_empty() {
+        let reason = |value: Value| {
+            refund_request(&event(data(&json!({"reason": value})), None))
+                .unwrap()
+                .reason
+        };
+        assert_eq!(reason(json!(5)), Some("5".into()));
+        assert_eq!(reason(json!(false)), Some("false".into()));
+        assert_eq!(reason(json!({"a": 1})), Some(String::new()));
+        assert_eq!(reason(json!([])), Some(String::new()));
+        assert_eq!(reason(Value::Null), None);
+    }
+
+    #[test]
+    fn amounts_are_rounded_to_cents_and_must_stay_positive() {
+        let amount = |value: Value| {
+            refund_request(&event(data(&json!({"amount": value})), None))
+                .map(|request| request.amount.to_string())
+        };
+        assert_eq!(amount(json!("1E+1")).unwrap(), "10.00");
+        assert_eq!(amount(json!("0.005")).unwrap(), "0.01");
+        assert_eq!(amount(json!(7)).unwrap(), "7.00");
+        assert_eq!(
+            malformed_message(data(&json!({"amount": "0.004"}))),
+            "card-refund.requested amount must be positive: 0.00"
+        );
+        assert_eq!(
+            malformed_message(data(&json!({"amount": -1}))),
+            "card-refund.requested amount must be positive: -1.00"
+        );
+        assert_eq!(
+            malformed_message(data(&json!({"amount": "1,5"}))),
+            "Character array is missing \"exponent\" mark 'e' or 'E': 1,5"
+        );
+        assert_eq!(
+            malformed_message(data(&json!({"amount": true}))),
+            "card-refund.requested event has no amount"
+        );
+    }
+
+    #[test]
+    fn malformed_messages_name_the_missing_or_bad_field() {
+        assert_eq!(
+            malformed_message(json!([1])),
+            "card-refund.requested event has no data"
+        );
+        assert_eq!(
+            malformed_message(json!({"orderId": 1, "amount": 1})),
+            "card-refund.requested event has no requestId"
+        );
+        assert_eq!(
+            malformed_message(data(&json!({"requestId": 123}))),
+            "Invalid UUID string"
+        );
+        assert_eq!(
+            malformed_message(data(&json!({"orderId": "x"}))),
+            "For input string: \"x\""
+        );
+        assert_eq!(
+            malformed_message(data(&json!({"orderId": {}}))),
+            "card-refund.requested event has no orderId"
+        );
+    }
+
+    #[test]
+    fn short_uuid_groups_and_a_null_order_id_are_accepted() {
+        let request = refund_request(&event(
+            data(&json!({"requestId": "1-2-3-4-5", "orderId": null})),
+            Some(77),
+        ))
+        .unwrap();
+        assert_eq!(
+            request.request_id.to_string(),
+            "00000001-0002-0003-0004-000000000005"
+        );
+        assert_eq!(request.order_id, 77);
+        // An order id in the data wins over the envelope's.
+        let request = refund_request(&event(data(&json!({"orderId": "5"})), Some(77))).unwrap();
+        assert_eq!(request.order_id, 5);
+    }
+
+    #[test]
+    fn only_malformed_payloads_and_integrity_violations_are_poison() {
+        assert!(EventError::Malformed("x".into()).is_poison());
+        assert!(EventError::Store(StoreError::Integrity("dup".into())).is_poison());
+        assert!(!EventError::Store(StoreError::OptimisticLock).is_poison());
+        assert!(!EventError::Store(StoreError::Infrastructure("down".into())).is_poison());
+    }
+
+    #[test]
+    fn display_ids_show_null_for_a_missing_id() {
+        let mut e = event(Value::Null, None);
+        assert_eq!(display_id(&e), "00000000-0000-0000-0000-000000000000");
+        e.id = None;
+        assert_eq!(display_id(&e), "null");
+    }
 }

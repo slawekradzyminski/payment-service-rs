@@ -292,4 +292,42 @@ mod tests {
         assert_eq!(flyway_checksum("a\nb\n"), flyway_checksum("a\r\nb"));
         assert_eq!(flyway_checksum("\u{feff}a\nb"), flyway_checksum("a\nb"));
     }
+
+    #[test]
+    fn descriptions_drop_the_version_prefix_and_extension() {
+        assert_eq!(description("V12__add_index_on_x.sql"), "add index on x");
+        assert_eq!(description("V1__a__b.sql"), "a  b");
+        assert_eq!(description("plain.sql"), "plain");
+        assert_eq!(description("V2__no_extension"), "no extension");
+    }
+
+    #[test]
+    fn identifiers_are_quoted_with_doubled_quotes() {
+        assert_eq!(quote("payment"), "\"payment\"");
+        assert_eq!(quote("we\"ird"), "\"we\"\"ird\"");
+        assert_eq!(quote(""), "\"\"");
+    }
+
+    #[test]
+    fn checksum_edge_cases() {
+        assert_eq!(flyway_checksum(""), 0);
+        assert_eq!(flyway_checksum("\u{feff}"), 0);
+        assert_eq!(flyway_checksum("a\n"), flyway_checksum("a"));
+        // Empty lines add nothing, so blank lines between statements do not count.
+        assert_eq!(flyway_checksum("a\n\nb"), flyway_checksum("a\nb"));
+        // A lone carriage return is not a line break.
+        assert_ne!(flyway_checksum("a\rb"), flyway_checksum("a\nb"));
+        assert_ne!(flyway_checksum("a b"), flyway_checksum("ab"));
+    }
+
+    #[test]
+    fn every_migration_has_sql_and_versions_ascend() {
+        let all = migrations();
+        assert!(all.iter().all(|m| !m.sql.trim().is_empty()));
+        assert!(all.windows(2).all(|pair| pair[0].version < pair[1].version));
+        assert!(
+            all.iter()
+                .all(|m| m.script.starts_with(&format!("V{}__", m.version)))
+        );
+    }
 }
