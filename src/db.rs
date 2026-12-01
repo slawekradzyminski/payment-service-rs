@@ -227,7 +227,7 @@ pub async fn insert_payment(conn: &mut PgConnection, p: &Payment) -> Result<(), 
     Ok(())
 }
 
-/// Saves a changed payment with the optimistic-lock check (`@Version`): bumps `version` on
+/// Saves a changed payment with the optimistic-lock check: bumps `version` on
 /// success, fails with [`StoreError::OptimisticLock`] when another update came first.
 pub async fn update_payment(conn: &mut PgConnection, p: &mut Payment) -> Result<(), StoreError> {
     let updated = sqlx::query(

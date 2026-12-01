@@ -16,7 +16,7 @@ fn malformed() -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, MALFORMED_JSON)
 }
 
-/// The JSON body of a `@RequestBody` parameter: 415 for a content type other than JSON (or a
+/// A JSON request body: 415 for a content type other than JSON (or a
 /// non-empty body without one), 400 "Malformed JSON request" for an empty or unreadable body.
 ///
 /// # Errors
@@ -82,7 +82,7 @@ struct RawCard {
     holder_name: Option<String>,
 }
 
-/// `CreatePaymentDto` with `@Valid`: binding errors are "Malformed JSON request", constraint
+/// The create-payment body: binding errors are "Malformed JSON request", constraint
 /// violations a map of field paths (`card.number`) to messages.
 ///
 /// # Errors

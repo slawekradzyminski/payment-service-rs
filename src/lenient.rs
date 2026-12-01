@@ -58,7 +58,7 @@ pub fn string(value: Option<&Value>) -> Result<Option<String>, TypeError> {
     }
 }
 
-/// `BigDecimal` binding.
+/// A decimal: a JSON number or a numeric string.
 ///
 /// # Errors
 /// The value is not a number or a string holding one.

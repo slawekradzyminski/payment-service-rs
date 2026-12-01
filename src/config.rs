@@ -74,7 +74,7 @@ impl std::fmt::Debug for BrokerConfig {
 #[derive(Clone)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "one flag per independent runtime switch, as in application.yml"
+    reason = "one flag per independent runtime switch"
 )]
 pub struct Config {
     pub port: u16,
@@ -165,10 +165,7 @@ impl Config {
     ///
     /// # Errors
     /// A required variable is missing or a value cannot be parsed.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "a flat table of variables, like application.yml"
-    )]
+    #[expect(clippy::too_many_lines, reason = "a flat table of variables")]
     pub fn from_map(env: &HashMap<String, String>) -> Result<Self, ConfigError> {
         let get = |name: &str| env.get(name).map(String::as_str);
         let profiles: Vec<&str> = get("SPRING_PROFILES_ACTIVE")
