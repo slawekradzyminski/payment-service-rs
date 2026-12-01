@@ -116,4 +116,55 @@ mod tests {
         assert_eq!(format_local(&at(13, 42, 0, 0)), "2026-11-29T13:42:00");
         assert_eq!(format_local(&at(1, 2, 3, 100_000)), "2026-11-29T01:02:03.1");
     }
+
+    fn utc(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text).unwrap().to_utc()
+    }
+
+    #[test]
+    fn a_mutable_clock_moves_and_is_set_by_hand() {
+        let clock = MutableClock::new(utc("2026-11-29T10:00:00Z"));
+        clock.advance(TimeDelta::seconds(90));
+        assert_eq!(clock.instant(), utc("2026-11-29T10:01:30Z"));
+        clock.advance(TimeDelta::minutes(-2));
+        assert_eq!(clock.instant(), utc("2026-11-29T09:59:30Z"));
+        clock.set(utc("2030-01-01T00:00:00.999999999Z"));
+        assert_eq!(clock.instant(), utc("2030-01-01T00:00:00.999999Z"));
+    }
+
+    #[test]
+    fn now_is_the_local_time_of_the_instant() {
+        let instant = utc("2026-06-15T12:00:00.5Z");
+        let clock = MutableClock::new(instant);
+        assert_eq!(clock.now(), instant.with_timezone(&Local).naive_local());
+    }
+
+    #[test]
+    fn local_formatting_keeps_sub_microsecond_digits_and_trims_zeros() {
+        let date = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+        assert_eq!(
+            format_local(&date.and_hms_nano_opt(3, 4, 5, 123_456_789).unwrap()),
+            "2026-01-02T03:04:05.123456789"
+        );
+        assert_eq!(
+            format_local(&date.and_hms_nano_opt(3, 4, 5, 10).unwrap()),
+            "2026-01-02T03:04:05.00000001"
+        );
+        assert_eq!(
+            format_local(&date.and_hms_micro_opt(23, 59, 59, 999_999).unwrap()),
+            "2026-01-02T23:59:59.999999"
+        );
+    }
+
+    #[test]
+    fn error_timestamps_have_exactly_three_fraction_digits() {
+        assert_eq!(
+            format_error_timestamp(&utc("2026-11-29T13:42:03Z")),
+            "2026-11-29T13:42:03.000Z"
+        );
+        assert_eq!(
+            format_error_timestamp(&utc("2026-11-29T13:42:03.232999Z")),
+            "2026-11-29T13:42:03.232Z"
+        );
+    }
 }

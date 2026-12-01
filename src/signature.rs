@@ -68,4 +68,42 @@ mod tests {
         assert_ne!(signature.header(1, r#"{"a":2}"#), base);
         assert_ne!(Signature::new("t").header(1, r#"{"a":1}"#), base);
     }
+
+    #[test]
+    fn the_hmac_matches_an_openssl_vector() {
+        // printf '%s' 'abc' | openssl dgst -sha256 -hmac 'key'
+        assert_eq!(
+            Signature::new("key").hmac_hex("abc"),
+            "9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab"
+        );
+    }
+
+    #[test]
+    fn debug_output_hides_the_secret() {
+        let signature = Signature::new("top-secret");
+        assert_eq!(format!("{signature:?}"), "Signature(***)");
+    }
+
+    #[test]
+    fn any_key_and_body_are_signed_with_a_64_digit_hex_mac() {
+        for (secret, body) in [("", ""), ("ключ", "zażółć"), (&"k".repeat(200)[..], "{}")] {
+            let header = Signature::new(secret).header(-1, body);
+            let mac = header.strip_prefix("t=-1,v1=").unwrap();
+            assert_eq!(mac.len(), 64);
+            assert!(
+                mac.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            );
+        }
+    }
+
+    #[test]
+    fn the_header_signs_timestamp_dot_body() {
+        let signature = Signature::new("s");
+        let header = signature.header(1_700_000_000, "body");
+        assert_eq!(
+            header,
+            format!("t=1700000000,v1={}", signature.hmac_hex("1700000000.body"))
+        );
+    }
 }
