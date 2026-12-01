@@ -1,8 +1,7 @@
 # payment-service-rs contributor guide
 
-A Rust port of `payment-service` (Java 25 / Spring Boot). The HTTP contract, the database
-schema, the backend calls and the broker queue are the Java service's; `PORTING.md` maps every
-part to its Rust module and lists the deliberate differences.
+Simulated card payments for the Awesome Testing stack. `README.md` lists the modules and the
+design notes.
 
 ## Communication language
 
@@ -34,19 +33,16 @@ cargo test --locked
   image and run the container contract, as CI does:
   `docker build -t payment-service-rs:local . && scripts/container-smoke.sh payment-service-rs:local`
   (and `SMOKE_TRACING=1` for the tracing variant).
-- `scripts/parity-check.sh` runs the Java and the Rust image side by side (Compose project
-  `payment-rs-check`, ports 17004/17005/17432) and diffs their answers; run it after changing
-  any response.
 
 ## Contract
 
-- Match the Java service's observable behaviour: routes, status codes, JSON field names and
-  formats (amounts with two decimals, `LocalDateTime` timestamps), headers, the signed result
-  notification (body byte for byte), the backend calls and the Flyway history. Record any
-  intentional difference in `PORTING.md` and pin it in a test.
+- Keep the observable contract stable: routes, status codes, JSON field names and formats
+  (amounts with two decimals, zone-less ISO-8601 timestamps), headers, the signed result
+  notification (body byte for byte), the backend calls and the schema history. Pin any
+  intentional change in a test.
 - Money is `rust_decimal::Decimal`, rounded half-up to cents; never `f64`.
-- Migrations in `migrations/` are the Java service's files, unchanged. Add a new one only
-  together with the Java service, and keep the checksum test in `src/migrate.rs` passing.
+- Migrations in `migrations/` are immutable once released; add a new file for a schema change
+  and keep the checksum test in `src/migrate.rs` passing.
 - Card data: only brand and last four digits are stored. Never log, persist or echo a card
   number or CVC.
 - Never touch a running `awesome-light` stack; use your own Compose project names and ports.
