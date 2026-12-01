@@ -1,5 +1,4 @@
-//! Card refunds from the event feed and broker deliveries (Java `EventFeedRefundFlowTest`,
-//! `EventFeedPollerTest`, `EventBrokerFlowTest`'s handler half).
+//! Card refunds from the event feed and broker deliveries (the handler half).
 
 use payment_service_rs::backend::FeedEvent;
 use serde_json::{Value, json};

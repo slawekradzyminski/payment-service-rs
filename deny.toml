@@ -6,7 +6,7 @@ all-features = false
 [advisories]
 # Defaults: vulnerabilities fail, unmaintained crates warn.
 ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no successor release; sqlx 0.9 depends on it, and the timestamp formats match the Java service. Replacing it (jiff or time) is a separate change." },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no successor release; sqlx 0.9 depends on it. Replacing it (jiff or time) is a separate change." },
 ]
 
 [licenses]

@@ -1,4 +1,4 @@
-//! Idempotency-Key replays (Java `IdempotencyFlowTest`).
+//! Idempotency-Key replays.
 
 use serde_json::json;
 

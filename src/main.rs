@@ -1,5 +1,5 @@
-//! Entry point. Arguments are ignored, so the Compose files' `command: ["-Xmx64m"]` (a JVM
-//! heap flag for the Java image) does no harm. `payment-service-rs healthcheck` probes the local
+//! Entry point. Command-line arguments are ignored, so a leftover `command:` in a Compose file
+//! does no harm. `payment-service-rs healthcheck` probes the local
 //! `/actuator/health` and exits 0 when it answers 200: distroless has no shell for the
 //! Compose healthcheck's `bash` probe. `health` is an alias, kept because the production
 //! Compose file and the image's `HEALTHCHECK` call it.

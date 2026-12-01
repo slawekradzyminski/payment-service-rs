@@ -105,8 +105,8 @@ impl TokenValidator {
         validation.leeway = 0;
         validation.validate_nbf = true;
         validation.validate_aud = false;
-        // Both backends (Java and Rust) always issue `exp`; a token without one would never
-        // expire, so it is refused (jjwt in the Java service accepted it).
+        // The backend always issues `exp`; a token without one would never expire, so it is
+        // refused.
         validation.required_spec_claims = std::iter::once("exp".to_owned()).collect();
         validation.validate_exp = true;
         let claims = jsonwebtoken::decode::<Value>(token, &key, &validation)

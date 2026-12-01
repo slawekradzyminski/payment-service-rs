@@ -1,4 +1,4 @@
-//! Concurrent submissions (Java `ConcurrentPaymentFlowTest`): the per-order lock row and the pool
+//! Concurrent submissions: the per-order lock row and the pool
 //! of three connections.
 
 use std::sync::Arc;

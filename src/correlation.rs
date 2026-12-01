@@ -2,9 +2,8 @@
 //! header (1-128 characters of `[A-Za-z0-9._-]`) and the W3C `traceparent`
 //! (`00-<32 hex trace id>-<16 hex parent id>-<2 hex flags>`, neither id all zeros).
 //!
-//! The Java service keeps them in the logging MDC (a thread-local). Here they live in a Tokio
-//! task-local that [`scope`] sets for the duration of a future, so a scope can never leak onto
-//! another task: leaving the future restores whatever was there before.
+//! They live in a Tokio task-local that [`scope`] sets for the duration of a future, so a scope
+//! can never leak onto another task: leaving the future restores whatever was there before.
 
 use std::future::Future;
 

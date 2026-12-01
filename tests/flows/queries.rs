@@ -1,4 +1,4 @@
-//! Reading payments (Java `PaymentQueryFlowTest`).
+//! Reading payments.
 
 use chrono::TimeDelta;
 use serde_json::json;

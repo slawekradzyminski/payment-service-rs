@@ -1,5 +1,5 @@
 //! Tracing (lab contract section 4), off unless `TRACING_ENABLED=true`. With it off nothing but
-//! the correlation ids changes hands (the Java service's `Spans` with tracing off). With it on,
+//! the correlation ids changes hands. With it on,
 //! spans go over OTLP HTTP to `TRACING_OTLP_ENDPOINT` with service name `payment-service`, and
 //! the correlation ids are the current span's, so logs, stored `traceparent`s and the
 //! `traceparent` sent to the backend all name the span.
@@ -320,7 +320,7 @@ impl SpanGuard {
     /// Adds a span attribute.
     #[expect(
         clippy::needless_pass_by_value,
-        reason = "call sites pass ids and numbers, as Java's tag(key, Object)"
+        reason = "call sites pass ids and numbers by value for brevity"
     )]
     pub fn tag(&mut self, key: &'static str, value: impl ToString) -> &mut Self {
         if let Some(span) = &mut self.span {

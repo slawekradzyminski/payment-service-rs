@@ -1,5 +1,4 @@
-//! Spring-compatible HTTP details: error bodies, actuator, OpenAPI and security headers (Java
-//! `OpenApiDocumentationTest` and the parity check's findings).
+//! HTTP details clients rely on: error bodies, actuator, OpenAPI and security headers.
 
 use axum::body::Body;
 use axum::http::Request;
@@ -8,7 +7,7 @@ use serde_json::json;
 use crate::support::*;
 
 #[tokio::test]
-async fn unknown_paths_are_401_anonymously_and_spring_404_when_authenticated() {
+async fn unknown_paths_are_401_anonymously_and_standard_404_when_authenticated() {
     let t = TestApp::new().await;
     assert_eq!(t.call("GET", "/nope", None, None, &[]).await.status, 401);
     let not_found = t.get("/nope", &client("alice")).await;
@@ -162,7 +161,7 @@ async fn the_api_docs_are_public_and_follow_the_forwarded_headers() {
 }
 
 #[tokio::test]
-async fn every_response_carries_spring_securitys_headers() {
+async fn every_response_carries_the_security_headers() {
     let t = TestApp::new().await;
     for response in [
         t.call("GET", "/actuator/health", None, None, &[]).await,

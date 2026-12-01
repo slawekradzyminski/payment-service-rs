@@ -1,5 +1,4 @@
-//! The signed result notification and its outbox (Java `ResultOutboxFlowTest`,
-//! `OutboxMetricsFlowTest`, `PaymentResultDispatcherTest`).
+//! The signed result notification, its outbox and the outbox metrics.
 
 use chrono::TimeDelta;
 use payment_service_rs::metrics::PoolSnapshot;

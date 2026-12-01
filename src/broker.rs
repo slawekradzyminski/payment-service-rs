@@ -1,7 +1,6 @@
 //! Broker half of the event transport (`EVENTS_TRANSPORT=broker`, awesome-localstack
-//! `docs/EVENT_BROKER_CONTRACT.md`). The Java service reads its queue with the Artemis core (JMS)
-//! client, which has no Rust implementation. Artemis's default acceptor on the same port also
-//! speaks AMQP 1.0, so this listener attaches an AMQP receiver to the same queue by its fully
+//! `docs/EVENT_BROKER_CONTRACT.md`). Artemis's default acceptor speaks AMQP 1.0 next to its core
+//! protocol, so this listener attaches an AMQP receiver to the service's queue by its fully
 //! qualified name, `<address>::<address>.payment-service`. The backend's JMS `TextMessage`s
 //! arrive as an `AmqpValue` string body, the JMS properties as application properties.
 //!

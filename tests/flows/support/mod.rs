@@ -2,7 +2,7 @@
 //! binary, removed when the process exits; `TEST_DATABASE_URL` points at an existing server
 //! instead), a fresh database per test, the [`FakeBackend`], RS256 access tokens and a
 //! [`MutableClock`]. The scheduled jobs are not started; tests drive settlement, outbox retries
-//! and the feed poller explicitly, as the Java flow tests do.
+//! and the feed poller explicitly.
 
 pub mod backend;
 

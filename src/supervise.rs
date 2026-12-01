@@ -69,7 +69,7 @@ pub async fn catch<T>(future: impl Future<Output = T>) -> Result<T, String> {
 }
 
 /// Runs `job` every `interval` after the previous run finished, first after one interval
-/// (Spring's `@Scheduled(fixedDelay, initialDelay)`). A run that panics is logged and the
+/// (a fixed delay with an initial delay). A run that panics is logged and the
 /// schedule goes on, after an extra backoff while the panics repeat.
 pub fn every<F, Fut>(jobs: &mut JoinSet<()>, name: &'static str, interval: Duration, mut job: F)
 where

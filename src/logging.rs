@@ -1,5 +1,4 @@
-//! Console logging in the two formats of the Java service: plain lines with
-//! `[traceId,requestId]` (Spring Boot's `logging.pattern.correlation`), or with
+//! Console logging in two formats: plain lines with `[traceId,requestId]`, or with
 //! `LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs` one Elastic Common Schema JSON object per line with
 //! `requestId`, `traceId` and `spanId` as fields. The ids come from [`crate::correlation`].
 

@@ -1,5 +1,5 @@
 //! Flow tests: the service end to end over HTTP, against a real PostgreSQL and the in-memory
-//! fake backend. They port the intent of the Java service's `*FlowTest`s.
+//! fake backend.
 
 #![expect(
     clippy::cast_possible_wrap,

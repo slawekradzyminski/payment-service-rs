@@ -1,5 +1,7 @@
-//! Runtime configuration from the environment, with the same variable names and defaults as the
-//! Java service's `application.yml` and its `docker` profile, so the Compose files need no change.
+//! Runtime configuration from the environment. Variable names (`SPRING_PROFILES_ACTIVE`,
+//! `SPRING_DATASOURCE_*`, `SPRING_ARTEMIS_*`), the JDBC-style datasource URL and the duration
+//! formats are kept for compatibility with existing deployments. The `docker` profile requires
+//! the secrets; without it, local defaults apply.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -201,7 +203,7 @@ impl Config {
             min_connections: 1,
         };
 
-        // The docker profile has no defaults for the secrets: the Java service refuses to start.
+        // The docker profile has no defaults for the secrets: the service refuses to start.
         let secret = |name: &'static str, local: &str| -> Result<String, ConfigError> {
             match get(name) {
                 Some(value) => Ok(value.to_owned()),
@@ -408,7 +410,7 @@ pub fn parse_broker_url(url: &str) -> Option<(String, u16)> {
     Some((host.to_owned(), port.parse().ok()?))
 }
 
-/// Spring Boot's duration formats: ISO-8601 (`PT10S`, `PT1M30S`, `P1D`) or a number with an
+/// Duration formats: ISO-8601 (`PT10S`, `PT1M30S`, `P1D`) or a number with an
 /// optional unit (`500ms`, `10s`, `2m`, `1h`, `1d`; no unit means milliseconds).
 #[must_use]
 pub fn parse_duration(text: &str) -> Option<Duration> {
@@ -529,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn spring_durations_are_understood() {
+    fn iso_durations_are_understood() {
         assert_eq!(parse_duration("PT10S"), Some(Duration::from_secs(10)));
         assert_eq!(parse_duration("PT15M"), Some(Duration::from_mins(15)));
         assert_eq!(parse_duration("PT0.5S"), Some(Duration::from_millis(500)));
@@ -600,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn simple_durations_take_every_spring_unit() {
+    fn simple_durations_take_every_unit() {
         assert_eq!(parse_duration("500ms"), Some(Duration::from_millis(500)));
         assert_eq!(parse_duration("7ns"), Some(Duration::from_nanos(7)));
         assert_eq!(parse_duration("7us"), Some(Duration::from_micros(7)));
@@ -650,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn booleans_take_spring_spellings() {
+    fn booleans_take_every_accepted_spelling() {
         for (value, expected) in [
             ("true", true),
             (" ON ", true),

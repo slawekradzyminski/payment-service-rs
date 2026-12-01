@@ -1,4 +1,4 @@
-//! The reservation guard (Java `ReservationGuardFlowTest`).
+//! The reservation guard.
 
 use chrono::{SecondsFormat, TimeDelta};
 use serde_json::json;

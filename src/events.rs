@@ -38,7 +38,7 @@ const MAX_REASON_LENGTH: usize = 255;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EventError {
-    /// The event's content, which no retry can fix (Java's `IllegalArgumentException`).
+    /// The event's content, which no retry can fix.
     #[error("{0}")]
     Malformed(String),
     #[error(transparent)]
@@ -75,7 +75,7 @@ pub fn refund_request(event: &FeedEvent) -> Result<CardRefundRequest, EventError
             _ => Err(malformed(field)),
         }
     };
-    let request_id = lenient::java_uuid(&text("requestId")?)
+    let request_id = lenient::parse_loose_uuid(&text("requestId")?)
         .ok_or_else(|| EventError::Malformed("Invalid UUID string".to_owned()))?;
     let order_id = match data.get("orderId") {
         None | Some(Value::Null) => event.order_id.ok_or_else(|| malformed("orderId"))?,
@@ -115,7 +115,7 @@ pub fn refund_request(event: &FeedEvent) -> Result<CardRefundRequest, EventError
     })
 }
 
-/// The first `max` UTF-16 code units, as Java's `substring` cuts.
+/// The first `max` UTF-16 code units of `text`; the reason limit is counted in UTF-16 units.
 fn truncate_utf16(text: &str, max: usize) -> String {
     let mut units = 0;
     let mut out = String::new();

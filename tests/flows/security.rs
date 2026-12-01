@@ -1,4 +1,4 @@
-//! Access tokens (Java `JwtTokenValidatorTest`, `JwtTokenFilterTest`).
+//! Access tokens.
 
 use chrono::Utc;
 use serde_json::json;

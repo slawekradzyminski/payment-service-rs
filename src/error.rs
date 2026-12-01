@@ -1,5 +1,5 @@
-//! API errors with the Java service's bodies: `{"message": ...}` (`ErrorDto`), field-to-message
-//! maps for validation, and Spring Boot's default error body for routing errors and failures.
+//! API errors and their bodies: `{"message": ...}`, field-to-message maps for validation, and the
+//! standard `{timestamp, status, error, path}` body for routing errors and failures.
 //! Messages never echo request values, so card numbers cannot leak through errors or logs.
 
 use std::collections::BTreeMap;
@@ -14,16 +14,16 @@ pub const MALFORMED_JSON: &str = "Malformed JSON request";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ApiError {
-    /// `ErrorDto`.
+    /// `{"message": ...}`.
     #[error("{status}: {message}")]
     Message { status: StatusCode, message: String },
-    /// Bean-validation failures: field path to message, 400.
+    /// Validation failures: field path to message, 400.
     #[error("validation failed")]
     Fields(BTreeMap<String, String>),
-    /// Spring Boot's `{timestamp, status, error, path}` body (routing errors, 500).
+    /// The standard `{timestamp, status, error, path}` body (routing errors, 500).
     #[error("{0}")]
-    Spring(StatusCode),
-    /// 415 with the `Accept` header Spring answers.
+    Standard(StatusCode),
+    /// 415 with an `Accept` header listing the supported types.
     #[error("unsupported media type")]
     UnsupportedMediaType,
     /// 405 with the `Allow` header.
@@ -43,7 +43,7 @@ impl ApiError {
     #[must_use]
     pub fn status(&self) -> StatusCode {
         match self {
-            Self::Message { status, .. } | Self::Spring(status) => *status,
+            Self::Message { status, .. } | Self::Standard(status) => *status,
             Self::Fields(_) => StatusCode::BAD_REQUEST,
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::MethodNotAllowed(_) => StatusCode::METHOD_NOT_ALLOWED,
@@ -52,14 +52,14 @@ impl ApiError {
 
     #[must_use]
     pub fn internal() -> Self {
-        Self::Spring(StatusCode::INTERNAL_SERVER_ERROR)
+        Self::Standard(StatusCode::INTERNAL_SERVER_ERROR)
     }
 }
 
-/// Marks a response whose Spring Boot error body still needs the request path; the outer
+/// Marks a response whose standard error body still needs the request path; the outer
 /// middleware ([`crate::http`]) renders it.
 #[derive(Debug, Clone, Copy)]
-pub struct SpringErrorMarker(pub StatusCode);
+pub struct StandardErrorMarker(pub StatusCode);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -68,9 +68,9 @@ impl IntoResponse for ApiError {
                 (status, Json(json!({ "message": message }))).into_response()
             }
             Self::Fields(fields) => (StatusCode::BAD_REQUEST, Json(fields)).into_response(),
-            Self::Spring(status) => spring(status),
+            Self::Standard(status) => standard(status),
             Self::UnsupportedMediaType => {
-                let mut response = spring(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+                let mut response = standard(StatusCode::UNSUPPORTED_MEDIA_TYPE);
                 response.headers_mut().insert(
                     header::ACCEPT,
                     HeaderValue::from_static(
@@ -80,7 +80,7 @@ impl IntoResponse for ApiError {
                 response
             }
             Self::MethodNotAllowed(allow) => {
-                let mut response = spring(StatusCode::METHOD_NOT_ALLOWED);
+                let mut response = standard(StatusCode::METHOD_NOT_ALLOWED);
                 response
                     .headers_mut()
                     .insert(header::ALLOW, HeaderValue::from_static(allow));
@@ -90,9 +90,11 @@ impl IntoResponse for ApiError {
     }
 }
 
-fn spring(status: StatusCode) -> Response {
+fn standard(status: StatusCode) -> Response {
     let mut response = status.into_response();
-    response.extensions_mut().insert(SpringErrorMarker(status));
+    response
+        .extensions_mut()
+        .insert(StandardErrorMarker(status));
     response
 }
 
@@ -138,13 +140,13 @@ impl From<crate::state_machine::TransitionError> for ApiError {
     }
 }
 
-/// Database failures, classified as the Java exception handlers do.
+/// Database failures, classified for the error mapping.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    /// A constraint the database enforces (Spring's `DataIntegrityViolationException`).
+    /// A constraint the database enforces.
     #[error("integrity violation: {0}")]
     Integrity(String),
-    /// The row changed under a concurrent update (`ObjectOptimisticLockingFailureException`).
+    /// The row changed under a concurrent update.
     #[error("optimistic lock failure")]
     OptimisticLock,
     /// Any other database or connection failure.
@@ -241,7 +243,7 @@ mod tests {
     async fn a_message_error_is_an_error_dto() {
         let response = ApiError::new(StatusCode::NOT_FOUND, "Payment not found").into_response();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert!(response.extensions().get::<SpringErrorMarker>().is_none());
+        assert!(response.extensions().get::<StandardErrorMarker>().is_none());
         assert_eq!(
             body(response).await,
             serde_json::json!({"message": "Payment not found"})
@@ -266,12 +268,12 @@ mod tests {
     }
 
     #[test]
-    fn spring_errors_are_marked_for_the_pipeline_with_their_headers() {
+    fn standard_errors_are_marked_for_the_pipeline_with_their_headers() {
         let response = ApiError::internal().into_response();
         assert_eq!(
             response
                 .extensions()
-                .get::<SpringErrorMarker>()
+                .get::<StandardErrorMarker>()
                 .map(|marker| marker.0),
             Some(StatusCode::INTERNAL_SERVER_ERROR)
         );
@@ -281,10 +283,10 @@ mod tests {
             response.headers()[header::ACCEPT],
             "application/json, application/yaml, application/*+json"
         );
-        assert!(response.extensions().get::<SpringErrorMarker>().is_some());
+        assert!(response.extensions().get::<StandardErrorMarker>().is_some());
         let response = ApiError::MethodNotAllowed("GET,POST").into_response();
         assert_eq!(response.headers()[header::ALLOW], "GET,POST");
-        assert!(response.extensions().get::<SpringErrorMarker>().is_some());
+        assert!(response.extensions().get::<StandardErrorMarker>().is_some());
     }
 
     #[test]

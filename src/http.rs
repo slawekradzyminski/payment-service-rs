@@ -3,7 +3,7 @@
 //! is kept, otherwise a new trace starts), then a bearer token is verified when present (an
 //! invalid one is 401 at once, even on public paths), then everything but the documentation and
 //! the health and metrics endpoints needs an authenticated caller. Responses carry `X-Request-Id`
-//! and Spring Security's default headers; routing errors get Spring Boot's error body.
+//! and the default security headers; routing errors get the standard error body.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,7 +22,7 @@ use crate::app::App;
 use crate::clock::format_error_timestamp;
 use crate::correlation::{self, Correlation};
 use crate::db;
-use crate::error::{ApiError, SpringErrorMarker};
+use crate::error::{ApiError, StandardErrorMarker};
 use crate::jwt::{self, Principal, ROLE_ADMIN, ROLE_CLIENT};
 use crate::metrics::PoolSnapshot;
 use crate::outbox::MAX_ATTEMPTS;
@@ -31,6 +31,7 @@ use crate::request;
 
 const API_DOCS_JSON: &str = include_str!("../openapi/api-docs.json");
 const API_DOCS_YAML: &str = include_str!("../openapi/api-docs.yaml");
+/// The actuator media type, kept for clients and probes that expect it.
 const ACTUATOR_JSON: &str = "application/vnd.spring-boot.actuator.v3+json";
 
 /// The caller of a request (`None`: anonymous, only on public paths).
@@ -55,9 +56,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v3/api-docs", get(api_docs_json))
         .route("/v3/api-docs.yaml", get(api_docs_yaml))
         .route_layer(middleware::from_fn(remember_route))
-        .fallback(|| async { ApiError::Spring(StatusCode::NOT_FOUND) })
+        .fallback(|| async { ApiError::Standard(StatusCode::NOT_FOUND) })
         .with_state(app.clone())
-        // A panicking handler answers Spring's 500 (rendered by the pipeline, with the request
+        // A panicking handler answers the standard 500 (rendered by the pipeline, with the request
         // id and security headers) instead of dropping the connection.
         .layer(CatchPanicLayer::custom(panic_response));
     // The pipeline wraps the whole router: axum sets a 405's `Allow` header after route layers.
@@ -85,7 +86,7 @@ async fn remember_route(request: Request, next: Next) -> Response {
     response
 }
 
-/// Paths Spring Security permits without authentication.
+/// Paths open without authentication.
 fn is_public(path: &str) -> bool {
     matches!(
         path,
@@ -138,7 +139,7 @@ async fn pipeline(State(app): State<Arc<App>>, mut request: Request, next: Next)
 
     let status = response.status();
     let route = response.extensions().get::<Route>().map(|r| r.0.clone());
-    let marker = response.extensions().get::<SpringErrorMarker>().copied();
+    let marker = response.extensions().get::<StandardErrorMarker>().copied();
     // axum's own 405 (wrong method on a known path) has no body yet.
     let method_not_allowed = status == StatusCode::METHOD_NOT_ALLOWED
         && !response.headers().contains_key(header::CONTENT_TYPE);
@@ -148,7 +149,7 @@ async fn pipeline(State(app): State<Arc<App>>, mut request: Request, next: Next)
             && status == StatusCode::NOT_FOUND
             && !response.headers().contains_key(header::CONTENT_TYPE));
     if marker.is_some() || routing_error {
-        response = spring_error(&response, &path);
+        response = standard_error(&response, &path);
     }
     let headers = response.headers_mut();
     if let Ok(value) = HeaderValue::from_str(&request_id) {
@@ -180,7 +181,7 @@ async fn pipeline(State(app): State<Arc<App>>, mut request: Request, next: Next)
     response
 }
 
-/// An answer of the security filter chain, which Spring writes outside MVC with a charset.
+/// An answer of the authentication step, sent with an explicit charset.
 fn filter_error(error: ApiError) -> Response {
     let mut response = error.into_response();
     response.headers_mut().insert(
@@ -194,8 +195,8 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
-/// Spring Boot's `{timestamp, status, error, path}` body; a 405 lists the methods without HEAD.
-fn spring_error(response: &Response, path: &str) -> Response {
+/// The standard `{timestamp, status, error, path}` body; a 405 lists the methods without HEAD.
+fn standard_error(response: &Response, path: &str) -> Response {
     let status = response.status();
     let allow = response
         .headers()
@@ -243,7 +244,7 @@ fn security_headers(headers: &mut HeaderMap) {
     headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
 }
 
-/// `@PreAuthorize`: checked after the arguments are bound, as Spring's method security is.
+/// Role check, done after the arguments are bound (so a bad argument is 400 before 403).
 fn require(caller: &Caller, roles: &[&str]) -> Result<Principal, ApiError> {
     caller
         .0
@@ -337,11 +338,11 @@ fn actuator_response(status: StatusCode, headers: &HeaderMap, body: &Value) -> R
         .into_response()
 }
 
-/// `/actuator/health`: UP when the database answers (Spring's datasource indicator), with the
+/// `/actuator/health`: UP when the database answers, with the
 /// probe groups listed and no details.
 async fn health(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     if !app.expose_health {
-        return ApiError::Spring(StatusCode::NOT_FOUND).into_response();
+        return ApiError::Standard(StatusCode::NOT_FOUND).into_response();
     }
     let up = database_up(&app).await;
     let (status, code) = if up {
@@ -375,10 +376,10 @@ async fn health_group(
     headers: HeaderMap,
 ) -> Response {
     if !app.expose_health {
-        return ApiError::Spring(StatusCode::NOT_FOUND).into_response();
+        return ApiError::Standard(StatusCode::NOT_FOUND).into_response();
     }
     if !matches!(path.as_str(), "liveness" | "readiness") {
-        // Components are hidden (show-components never): Spring answers an empty 404.
+        // Components are hidden: an empty 404.
         return (
             StatusCode::NOT_FOUND,
             Extension(Route("/actuator/health/{*path}".to_owned())),
@@ -390,7 +391,7 @@ async fn health_group(
 
 async fn prometheus(State(app): State<Arc<App>>) -> Response {
     if !app.expose_prometheus {
-        return ApiError::Spring(StatusCode::NOT_FOUND).into_response();
+        return ApiError::Standard(StatusCode::NOT_FOUND).into_response();
     }
     let pending = async {
         let mut conn = app.pool.acquire().await.ok()?;
@@ -456,7 +457,7 @@ async fn api_docs_yaml(headers: HeaderMap) -> Response {
         .into_response()
 }
 
-/// The `OpenAPI` server URL from the gateway's `X-Forwarded-*` headers (`SpringDocProxyConfig`):
+/// The `OpenAPI` server URL from the gateway's `X-Forwarded-*` headers:
 /// the port in the host wins over `X-Forwarded-Port`, and default ports are left out.
 #[must_use]
 pub fn server_base_url(headers: &HeaderMap) -> String {
@@ -504,7 +505,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_panicking_handler_answers_a_spring_500() {
+    async fn a_panicking_handler_answers_a_standard_500() {
         use tower::ServiceExt;
         let router: Router = Router::new()
             .route(
@@ -526,7 +527,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(response.extensions().get::<SpringErrorMarker>().is_some());
+        assert!(response.extensions().get::<StandardErrorMarker>().is_some());
     }
 
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
@@ -667,8 +668,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spring_error_bodies_name_status_reason_and_path() {
-        let response = spring_error(&StatusCode::NOT_FOUND.into_response(), "/nope");
+    async fn standard_error_bodies_name_status_reason_and_path() {
+        let response = standard_error(&StatusCode::NOT_FOUND.into_response(), "/nope");
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let body = json_body(response).await;
         assert_eq!(
@@ -688,10 +689,10 @@ mod tests {
         not_allowed
             .headers_mut()
             .insert(header::ALLOW, HeaderValue::from_static("GET,HEAD, POST"));
-        let rendered = spring_error(&not_allowed, "/api/v1/payments");
+        let rendered = standard_error(&not_allowed, "/api/v1/payments");
         assert_eq!(rendered.headers()[header::ALLOW], "GET,POST");
         let unsupported = ApiError::UnsupportedMediaType.into_response();
-        let rendered = spring_error(&unsupported, "/api/v1/payments");
+        let rendered = standard_error(&unsupported, "/api/v1/payments");
         assert_eq!(
             rendered.headers()[header::ACCEPT],
             "application/json, application/yaml, application/*+json"
