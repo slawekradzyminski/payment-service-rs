@@ -463,6 +463,8 @@ async fn api_docs_yaml(headers: HeaderMap) -> Response {
 pub fn server_base_url(headers: &HeaderMap) -> String {
     let first = |name: &str| {
         header_str(headers, name)
+            // A proxy chain sends "client-facing, next-hop"; the first value is the public one.
+            .and_then(|v| v.split(',').next())
             .map(str::trim)
             .filter(|v| !v.is_empty())
     };
@@ -749,7 +751,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: a comma-separated X-Forwarded-Host (several proxies) is used whole instead of its first value"]
     fn a_proxy_chain_advertises_the_first_forwarded_host() {
         assert_eq!(
             server_base_url(&headers(&[

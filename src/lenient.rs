@@ -27,7 +27,12 @@ pub fn long(value: Option<&Value>) -> Result<Option<i64>, TypeError> {
             if text.is_empty() {
                 return Ok(None);
             }
-            let text = text.strip_prefix('+').unwrap_or(text);
+            let text = match text.strip_prefix('+') {
+                // str::parse would take a second sign ("++5", "+-5").
+                Some(rest) if rest.starts_with(['+', '-']) => return Err(TypeError),
+                Some(rest) => rest,
+                None => text,
+            };
             text.parse::<i64>().map(Some).map_err(|_| TypeError)
         }
         Some(_) => Err(TypeError),
@@ -210,7 +215,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: a doubled sign (\"++5\") binds as 5; str::parse accepts the sign left after strip_prefix"]
     fn a_doubled_plus_sign_is_a_type_error() {
         assert_eq!(long(Some(&json!("++5"))), Err(TypeError));
         assert_eq!(long(Some(&json!("+-5"))), Err(TypeError));
