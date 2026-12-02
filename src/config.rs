@@ -441,7 +441,7 @@ fn parse_iso_duration(text: &str) -> Option<Duration> {
     if text.starts_with('-') {
         return None;
     }
-    let body = text.strip_prefix('P')?;
+    let body = text.strip_prefix('P').filter(|body| !body.is_empty())?;
     let (days, time) = match body.split_once('T') {
         Some((days, time)) => (days, Some(time)),
         None => (body, None),
@@ -466,7 +466,11 @@ fn parse_iso_duration(text: &str) -> Option<Duration> {
             return None;
         }
     }
-    (seconds >= 0.0).then(|| Duration::from_secs_f64(seconds))
+    // try_from also refuses what Duration cannot hold (from_secs_f64 would panic).
+    if seconds < 0.0 {
+        return None;
+    }
+    Duration::try_from_secs_f64(seconds).ok()
 }
 
 fn parse_bool(text: &str) -> Option<bool> {
@@ -634,14 +638,13 @@ mod tests {
         assert_eq!(parse_duration("P2D"), Some(Duration::from_hours(48)));
         assert_eq!(parse_duration("PT0S"), Some(Duration::ZERO));
         for bad in [
-            "-PT1S", "PT-1S", "PT1S1S", "PT1S1M", "PTS", "P1H", "PT1X", "P1DT", "PTNaNS",
+            "-PT1S", "PT-1S", "PT1S1S", "PT1S1M", "PTS", "P1H", "PT1X", "P1DT", "PTNaNS", "P",
         ] {
             assert_eq!(parse_duration(bad), None, "{bad}");
         }
     }
 
     #[test]
-    #[ignore = "possible bug: parse_iso_duration passes an infinite or huge f64 to Duration::from_secs_f64, which panics instead of returning None"]
     fn an_unrepresentable_iso_duration_is_refused_without_panicking() {
         assert_eq!(parse_duration("PTinfS"), None);
         assert_eq!(parse_duration("PT1e30S"), None);

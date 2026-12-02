@@ -245,7 +245,11 @@ async fn create_locked(
 }
 
 fn after(now: NaiveDateTime, delay: std::time::Duration) -> NaiveDateTime {
-    now + TimeDelta::from_std(delay).unwrap_or(TimeDelta::MAX)
+    // A delay past the calendar's end never comes due.
+    TimeDelta::from_std(delay)
+        .ok()
+        .and_then(|delay| now.checked_add_signed(delay))
+        .unwrap_or(NaiveDateTime::MAX)
 }
 
 fn new_payment(
@@ -520,7 +524,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: after() falls back to TimeDelta::MAX for a delay chrono cannot hold, then `+` overflows NaiveDateTime and panics"]
     fn a_delay_too_long_for_the_calendar_does_not_panic() {
         let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 30)
             .unwrap()
