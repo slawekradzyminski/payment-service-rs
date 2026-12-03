@@ -11,7 +11,7 @@ use payment_service_rs::app::App;
 use payment_service_rs::clock::SystemClock;
 use payment_service_rs::config::Config;
 use payment_service_rs::telemetry::{Telemetry, TelemetryProvider};
-use payment_service_rs::{db, http, logging, migrate, start_background};
+use payment_service_rs::{bugs, db, http, logging, migrate, start_background};
 
 fn main() -> ExitCode {
     if matches!(
@@ -54,6 +54,10 @@ fn main() -> ExitCode {
 
 async fn run(config: Config, telemetry: Telemetry) -> ExitCode {
     tracing::info!("Starting payment-service-rs {}", env!("CARGO_PKG_VERSION"));
+    bugs::init(config.bug_mode);
+    if config.bug_mode {
+        tracing::warn!("Bug mode is ON: planted defects are active (training only)");
+    }
     let pool = db::pool(&config.db);
     {
         let mut connection = match pool.acquire().await {

@@ -4,6 +4,7 @@
 use axum::http::StatusCode;
 use chrono::{Datelike, NaiveDate};
 
+use crate::bugs::Bug;
 use crate::error::ApiError;
 use crate::model::CardBrand;
 
@@ -98,6 +99,10 @@ pub struct Decision {
 }
 
 fn behaviour(digits: &str) -> (Outcome, Option<&'static str>, bool) {
+    // Bug mode B37.
+    if crate::bugs::on(Bug::B37) && digits == "4000000000009995" {
+        return (Outcome::Captured, None, false);
+    }
     match digits {
         "4000000000000002" => (Outcome::Failed, Some(CARD_DECLINED), false),
         "4000000000009995" => (Outcome::Failed, Some(INSUFFICIENT_FUNDS), false),
@@ -139,12 +144,20 @@ pub fn authorize(
 /// A card is valid through the last day of its expiry month.
 #[must_use]
 pub fn is_expired(month: u32, year: i32, today: NaiveDate) -> bool {
+    // Bug mode B35.
+    if crate::bugs::on(Bug::B35) {
+        return (year, month) <= (today.year(), today.month());
+    }
     (year, month) < (today.year(), today.month())
 }
 
 /// Whether a 3-D Secure answer approves the payment.
 #[must_use]
 pub fn three_ds_approved(code: &str) -> bool {
+    // Bug mode B38.
+    if crate::bugs::on(Bug::B38) {
+        return code.chars().count() == THREE_DS_CODE.len();
+    }
     code == THREE_DS_CODE
 }
 
@@ -389,5 +402,36 @@ mod tests {
         );
         assert_eq!(failure_message(""), "The payment failed");
         assert_eq!(failure_message("card_declined"), "The payment failed");
+    }
+
+    #[test]
+    fn bug_mode_b35() {
+        crate::bugs::with_mode(true, || {
+            assert!(is_expired(11, 2026, day(2026, 11, 30)));
+            assert!(!is_expired(12, 2026, day(2026, 11, 30)));
+            let error = authorize("4242424242424242", 11, 2026, day(2026, 11, 1)).unwrap_err();
+            assert_eq!(error, ApiError::new(StatusCode::BAD_REQUEST, EXPIRED));
+        });
+    }
+
+    #[test]
+    fn bug_mode_b37() {
+        let decide = |number| {
+            crate::bugs::with_mode(true, || {
+                authorize(number, 1, 2030, day(2026, 11, 1)).unwrap()
+            })
+        };
+        let decision = decide("4000 0000 0000 9995");
+        assert_eq!(decision.outcome, Outcome::Captured);
+        assert_eq!(decision.failure_code, None);
+        assert_eq!(decide("4000000000000002").failure_code, Some(CARD_DECLINED));
+    }
+
+    #[test]
+    fn bug_mode_b38() {
+        crate::bugs::with_mode(true, || {
+            assert!(three_ds_approved("000000") && three_ds_approved("123456"));
+            assert!(!three_ds_approved("12345") && !three_ds_approved("1234567"));
+        });
     }
 }

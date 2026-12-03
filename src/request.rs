@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::bugs::Bug;
 use crate::error::{ApiError, MALFORMED_JSON};
 use crate::lenient;
 use crate::model::PaymentStatus;
@@ -71,6 +72,10 @@ fn card_number_shape(number: &str) -> bool {
 
 /// `^[0-9]{3,4}$`.
 fn cvc_shape(cvc: &str) -> bool {
+    // Bug mode B36.
+    if crate::bugs::on(Bug::B36) {
+        return (3..=3).contains(&cvc.len()) && cvc.bytes().all(|b| b.is_ascii_digit());
+    }
     (3..=4).contains(&cvc.len()) && cvc.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -768,5 +773,16 @@ mod tests {
         );
         assert_eq!(q(&[("status", " ")]).unwrap().status, None);
         assert_eq!(q(&[("Status", "nope")]).unwrap().status, None);
+    }
+
+    #[test]
+    fn bug_mode_b36() {
+        crate::bugs::with_mode(true, || {
+            assert_eq!(
+                card_error("cvc", json!("1234")).as_deref(),
+                Some("CVC must be 3 or 4 digits")
+            );
+            assert_eq!(card_error("cvc", json!("123")), None);
+        });
     }
 }

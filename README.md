@@ -32,6 +32,7 @@ container healthcheck `/app/payment-service-rs health` (alias `healthcheck`).
 | Backend internal-API client | `backend.rs` |
 | Panic supervision of jobs and tasks | `supervise.rs` |
 | Schema migrations | `migrate.rs`, `migrations/` |
+| Training bug mode (`APP_BUG_MODE`, refused with `APP_DEPLOYMENT=production`) | `bugs.rs` |
 
 ## Design notes
 
