@@ -8,6 +8,7 @@ use rust_decimal::Decimal;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::bugs::Bug;
 use crate::clock::Clock;
 use crate::correlation;
 use crate::db::{self, Refund};
@@ -60,6 +61,12 @@ pub async fn refund(
     };
     let amount = cents(request.amount);
     let refundable = state_machine::refundable(&payment);
+    // Bug mode B40.
+    let amount = if crate::bugs::on(Bug::B40) {
+        planted_amount(amount, refundable)
+    } else {
+        amount
+    };
     if amount <= Decimal::ZERO || amount > refundable {
         tracing::warn!(
             "Refund request {}: {amount} exceeds the refundable {refundable} of payment {} (order {}); not refunded",
@@ -96,4 +103,29 @@ pub async fn refund(
         payment.order_id
     );
     Ok(Outcome::Booked)
+}
+
+/// Bug mode B40.
+fn planted_amount(amount: Decimal, refundable: Decimal) -> Decimal {
+    if amount < refundable {
+        cents(amount.floor())
+    } else {
+        amount
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    fn d(text: &str) -> Decimal {
+        Decimal::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn bug_mode_b40() {
+        assert_eq!(planted_amount(d("12.99"), d("25.98")).to_string(), "12.00");
+        assert_eq!(planted_amount(d("25.98"), d("25.98")).to_string(), "25.98");
+    }
 }

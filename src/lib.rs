@@ -6,6 +6,7 @@
 pub mod app;
 pub mod backend;
 pub mod broker;
+pub mod bugs;
 pub mod card;
 pub mod clock;
 pub mod config;

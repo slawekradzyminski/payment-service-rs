@@ -101,6 +101,8 @@ pub struct Config {
     pub tracing_enabled: bool,
     pub otlp_endpoint: String,
     pub sampling_probability: f64,
+    /// `APP_BUG_MODE`: planted training defects ([`crate::bugs`]); refused in production.
+    pub bug_mode: bool,
 }
 
 impl std::fmt::Debug for Config {
@@ -136,6 +138,7 @@ impl std::fmt::Debug for Config {
             .field("tracing_enabled", &self.tracing_enabled)
             .field("otlp_endpoint", &self.otlp_endpoint)
             .field("sampling_probability", &self.sampling_probability)
+            .field("bug_mode", &self.bug_mode)
             .finish()
     }
 }
@@ -150,6 +153,8 @@ pub enum ConfigError {
         value: String,
         reason: String,
     },
+    #[error("APP_BUG_MODE must be off in production: it plants defects for training")]
+    BugModeInProduction,
 }
 
 impl Config {
@@ -285,6 +290,17 @@ impl Config {
                     reason: "expected a number between 0 and 1".to_owned(),
                 })?;
 
+        // An empty APP_BUG_MODE means the default (off).
+        let bug_mode = match get("APP_BUG_MODE") {
+            Some(value) if value.trim().is_empty() => false,
+            _ => flag("APP_BUG_MODE", false)?,
+        };
+        let production = get("APP_DEPLOYMENT")
+            .is_some_and(|deployment| deployment.trim().eq_ignore_ascii_case("production"));
+        if bug_mode && production {
+            return Err(ConfigError::BugModeInProduction);
+        }
+
         Ok(Self {
             port: number(get("SERVER_PORT"), "SERVER_PORT", 4004)?,
             db,
@@ -332,6 +348,7 @@ impl Config {
                 .unwrap_or("http://jaeger:4318/v1/traces")
                 .to_owned(),
             sampling_probability,
+            bug_mode,
         })
     }
 }
@@ -830,6 +847,63 @@ mod tests {
         assert!(
             !broker.contains("mq-pass") && broker.contains("***"),
             "{broker}"
+        );
+    }
+
+    #[test]
+    fn bug_mode_is_off_by_default_and_takes_every_boolean_spelling() {
+        assert!(!Config::from_map(&env(&[])).unwrap().bug_mode);
+        assert!(
+            !Config::from_map(&env(&[("APP_BUG_MODE", " ")]))
+                .unwrap()
+                .bug_mode
+        );
+        for on in ["true", "ON", "yes", "1"] {
+            assert!(
+                Config::from_map(&env(&[("APP_BUG_MODE", on)]))
+                    .unwrap()
+                    .bug_mode
+            );
+        }
+        for off in ["false", "Off", "no", "0"] {
+            assert!(
+                !Config::from_map(&env(&[("APP_BUG_MODE", off)]))
+                    .unwrap()
+                    .bug_mode
+            );
+        }
+        assert_eq!(invalid(&[("APP_BUG_MODE", "maybe")]), "APP_BUG_MODE");
+    }
+
+    #[test]
+    fn bug_mode_is_refused_in_production() {
+        for deployment in ["production", " Production "] {
+            let error = Config::from_map(&env(&[
+                ("APP_BUG_MODE", "true"),
+                ("APP_DEPLOYMENT", deployment),
+            ]))
+            .unwrap_err();
+            assert_eq!(error, ConfigError::BugModeInProduction);
+            assert_eq!(
+                error.to_string(),
+                "APP_BUG_MODE must be off in production: it plants defects for training"
+            );
+        }
+        let production = Config::from_map(&env(&[("APP_DEPLOYMENT", "production")])).unwrap();
+        assert!(!production.bug_mode);
+        let local = Config::from_map(&env(&[
+            ("APP_BUG_MODE", "true"),
+            ("APP_DEPLOYMENT", "local"),
+            ("SPRING_PROFILES_ACTIVE", "docker,demo"),
+            ("PAYMENT_SERVICE_TOKEN", "t"),
+            ("PAYMENT_WEBHOOK_SECRET", "s"),
+        ]))
+        .unwrap();
+        assert!(local.bug_mode);
+        assert!(
+            Config::from_map(&env(&[("APP_BUG_MODE", "true")]))
+                .unwrap()
+                .bug_mode
         );
     }
 }

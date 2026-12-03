@@ -15,6 +15,7 @@ use rust_decimal::Decimal;
 
 use uuid::Uuid;
 
+use crate::bugs::Bug;
 use crate::model::{CardBrand, Payment, PaymentStatus, Settlement, cents};
 
 pub const ORDER_NOT_PAYABLE: &str = "ORDER_NOT_PAYABLE";
@@ -193,6 +194,12 @@ pub fn refund(
     let mut refunded = payment.refunded_amount + scaled;
     refunded.rescale(2);
     payment.refunded_amount = refunded;
+    // Bug mode B39.
+    if crate::bugs::on(Bug::B39) {
+        payment.status = PaymentStatus::PartiallyRefunded;
+        payment.updated_at = now;
+        return Ok(payment.status);
+    }
     payment.status = if refunded == payment.amount {
         PaymentStatus::Refunded
     } else {
@@ -566,5 +573,15 @@ pub(crate) mod tests {
         assert!(!BLOCKING.contains(&PaymentStatus::Voided));
         assert_eq!(BLOCKING.len() + 2, PaymentStatus::ALL.len());
         assert!(CAPTURED_STATES.iter().all(|s| BLOCKING.contains(s)));
+    }
+
+    #[test]
+    fn bug_mode_b39() {
+        let mut p = payment(PaymentStatus::Captured, "25.98");
+        let status = crate::bugs::with_mode(true, || refund(&mut p, d("25.98"), now()).unwrap());
+        assert_eq!(status, PaymentStatus::PartiallyRefunded);
+        assert_eq!(p.status(), PaymentStatus::PartiallyRefunded);
+        assert_eq!(p.refunded_amount().to_string(), "25.98");
+        assert_eq!(refundable(&p).to_string(), "0.00");
     }
 }
