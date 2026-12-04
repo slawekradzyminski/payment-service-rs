@@ -16,8 +16,7 @@ use tracing_subscriber::{EnvFilter, Registry};
 
 use crate::correlation;
 
-const DEFAULT_FILTER: &str =
-    "info,sqlx=warn,fe2o3_amqp=warn,hyper=warn,reqwest=warn,h2=warn,opentelemetry=warn";
+const DEFAULT_FILTER: &str = "info,sqlx=warn,hyper=warn,reqwest=warn,h2=warn,opentelemetry=warn";
 
 /// Installs the global subscriber. `RUST_LOG` overrides the default levels.
 pub fn init(ecs: bool) {

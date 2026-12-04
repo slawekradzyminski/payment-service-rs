@@ -72,6 +72,7 @@ pub fn migrations() -> Vec<Migration> {
         migration!(2, "V2__order_payment_locks.sql"),
         migration!(3, "V3__event_feed.sql"),
         migration!(4, "V4__correlation_ids.sql"),
+        migration!(5, "V5__parked_events.sql"),
     ]
 }
 
@@ -268,8 +269,14 @@ mod tests {
 
     #[test]
     fn checksums_equal_the_recorded_history() {
-        // installed_rank 1-4 of a production flyway_schema_history
-        let expected = [1_164_699_294, 582_711_440, -227_795_675, -1_914_717_681];
+        // installed_rank 1-4 of a production flyway_schema_history, then V5
+        let expected = [
+            1_164_699_294,
+            582_711_440,
+            -227_795_675,
+            -1_914_717_681,
+            -1_673_508_854,
+        ];
         let actual: Vec<i32> = migrations().iter().map(Migration::checksum).collect();
         assert_eq!(actual, expected);
     }
@@ -282,7 +289,7 @@ mod tests {
         assert_eq!(all[3].script, "V4__correlation_ids.sql");
         assert_eq!(
             all.iter().map(|m| m.version).collect::<Vec<_>>(),
-            vec![1, 2, 3, 4]
+            vec![1, 2, 3, 4, 5]
         );
     }
 

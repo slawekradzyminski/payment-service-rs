@@ -5,7 +5,6 @@
 
 pub mod app;
 pub mod backend;
-pub mod broker;
 pub mod bugs;
 pub mod card;
 pub mod clock;
@@ -38,12 +37,12 @@ use std::sync::Arc;
 use tokio::task::JoinSet;
 
 use crate::app::App;
-use crate::config::{Config, Transport};
+use crate::config::Config;
 use crate::events::EventProcessor;
 use crate::settlement::SettlementJob;
-use crate::supervise::{every, forever};
+use crate::supervise::every;
 
-/// Starts the scheduled jobs and the broker listener that `config` switches on, each supervised
+/// Starts the scheduled jobs that `config` switches on, each supervised
 /// ([`crate::supervise`]).
 pub fn start_background(config: &Config, app: &Arc<App>, jobs: &mut JoinSet<()>) {
     if config.settlement_enabled {
@@ -73,22 +72,13 @@ pub fn start_background(config: &Config, app: &Arc<App>, jobs: &mut JoinSet<()>)
             },
         );
     }
-    let processor = Arc::new(EventProcessor::new(app.clone()));
-    match config.transport {
-        Transport::Feed if config.events_enabled => {
-            every(jobs, "event feed poll", config.poll_interval, move || {
-                let processor = processor.clone();
-                async move {
-                    processor.poll().await;
-                }
-            });
-        }
-        Transport::Feed => {}
-        Transport::Broker => {
-            let broker = config.broker.clone();
-            forever(jobs, "event broker listener", move || {
-                broker::run(broker.clone(), processor.clone())
-            });
-        }
+    if config.events_enabled {
+        let processor = Arc::new(EventProcessor::new(app.clone()));
+        every(jobs, "event feed poll", config.poll_interval, move || {
+            let processor = processor.clone();
+            async move {
+                processor.poll().await;
+            }
+        });
     }
 }
