@@ -592,3 +592,26 @@ pub async fn mark_processed(
         .await?;
     Ok(())
 }
+
+/// Keeps a poison feed event with the reason it could not be handled.
+pub async fn park(
+    conn: &mut PgConnection,
+    event: &crate::backend::FeedEvent,
+    reason: &str,
+    now: NaiveDateTime,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO parked_events (event_id, sequence, type, order_id, data, reason, parked_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(event.id)
+    .bind(event.sequence)
+    .bind(event.kind.as_deref().unwrap_or("null"))
+    .bind(event.order_id)
+    .bind(event.data.to_string())
+    .bind(reason)
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(())
+}

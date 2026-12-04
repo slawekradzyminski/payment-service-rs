@@ -1,6 +1,5 @@
-//! Card refunds from the event feed and broker deliveries (the handler half).
+//! Card refunds from the event feed.
 
-use payment_service_rs::backend::FeedEvent;
 use serde_json::{Value, json};
 
 use crate::support::*;
@@ -148,7 +147,7 @@ async fn the_backend_being_down_leaves_the_cursor_where_it_was() {
 }
 
 #[tokio::test]
-async fn a_malformed_event_is_skipped_and_does_not_block_the_feed() {
+async fn a_malformed_event_is_parked_and_does_not_block_the_feed() {
     let t = TestApp::new().await;
     let id = captured(&t, 1, "10.00").await;
     t.backend.publish(json!({"id": uuid(1), "type": "card-refund.requested", "orderId": 1, "data": {"orderId": 1, "amount": 5}}));
@@ -163,10 +162,24 @@ async fn a_malformed_event_is_skipped_and_does_not_block_the_feed() {
         t.scalar_i64("SELECT count(*) FROM processed_events").await,
         3
     );
+    assert_eq!(
+        t.scalar_i64(
+            "SELECT count(*) FROM parked_events WHERE type = 'card-refund.requested' AND order_id = 1 \
+             AND event_id IN ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002')"
+        )
+        .await,
+        2,
+        "both malformed events are parked with their reasons"
+    );
+    assert_eq!(
+        t.scalar_i64("SELECT count(*) FROM parked_events WHERE data = '\"garbage\"'")
+            .await,
+        1
+    );
 }
 
 #[tokio::test]
-async fn an_event_without_an_id_is_skipped_and_does_not_block_the_feed() {
+async fn an_event_without_an_id_is_parked_and_does_not_block_the_feed() {
     let t = TestApp::new().await;
     let id = captured(&t, 1, "10.00").await;
     let mut anonymous = refund_event(&uuid(1), &uuid(101), 1, "3");
@@ -179,6 +192,13 @@ async fn an_event_without_an_id_is_skipped_and_does_not_block_the_feed() {
     assert!(t.processor().cursor().await.unwrap() > skipped);
     assert_eq!(
         t.scalar_i64("SELECT count(*) FROM processed_events").await,
+        1
+    );
+    assert_eq!(
+        t.scalar_i64(
+            "SELECT count(*) FROM parked_events WHERE event_id IS NULL AND reason = 'Feed event has no id'"
+        )
+        .await,
         1
     );
 }
@@ -237,44 +257,4 @@ async fn a_poll_stops_after_the_maximum_number_of_pages() {
     }
     assert_eq!(t.poll().await, 2_000);
     assert_eq!(t.processor().cursor().await.unwrap(), 2_000);
-}
-
-fn delivered(id: &str, request: &str, amount: i64) -> FeedEvent {
-    FeedEvent::from_json(&json!({"sequence": 7, "id": id, "type": "card-refund.requested", "orderId": 1, "data": {"requestId": request, "orderId": 1, "amount": amount}})).unwrap()
-}
-
-#[tokio::test]
-async fn a_refund_delivered_by_the_broker_is_applied_once_even_when_delivered_twice() {
-    let t = TestApp::new().await;
-    let id = captured(&t, 1, "10.00").await;
-    let processor = t.processor();
-    let event = delivered(&uuid(1), &uuid(101), 4);
-    assert!(processor.process_delivered(&event).await.unwrap());
-    assert!(!processor.process_delivered(&event).await.unwrap());
-    assert_eq!(payment(&t, &id).await["refundedAmount"].to_string(), "4.00");
-    assert_eq!(
-        processor.cursor().await.unwrap(),
-        0,
-        "the broker leaves the feed cursor alone"
-    );
-}
-
-#[tokio::test]
-async fn a_poison_broker_delivery_fails_so_the_broker_redelivers_it() {
-    let t = TestApp::new().await;
-    let processor = t.processor();
-    let poison = FeedEvent::from_json(
-        &json!({"sequence": 1, "id": uuid(1), "type": "card-refund.requested", "data": {}}),
-    )
-    .unwrap();
-    assert!(processor.process_delivered(&poison).await.is_err());
-    assert_eq!(
-        t.scalar_i64("SELECT count(*) FROM processed_events").await,
-        0
-    );
-    let other = FeedEvent::from_json(
-        &json!({"sequence": 2, "id": uuid(2), "type": "order.paid", "data": {}}),
-    )
-    .unwrap();
-    assert!(!processor.process_delivered(&other).await.unwrap());
 }

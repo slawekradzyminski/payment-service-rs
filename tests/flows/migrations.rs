@@ -20,7 +20,7 @@ async fn a_fresh_database_gets_the_schema_and_flyways_history() {
         migrate::run(&mut connection, &config.db.schema)
             .await
             .unwrap(),
-        4
+        5
     );
     let rows = sqlx::query("SELECT installed_rank, version, description, type, script, checksum, success FROM payment.flyway_schema_history ORDER BY installed_rank")
         .fetch_all(&pool)
@@ -105,7 +105,7 @@ async fn an_existing_schema_without_history_is_migrated_without_a_schema_row() {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(ranks, vec![1, 2, 3, 4]);
+    assert_eq!(ranks, vec![1, 2, 3, 4, 5]);
 }
 
 #[tokio::test]
@@ -115,7 +115,7 @@ async fn a_changed_or_failed_migration_stops_the_start_and_newer_versions_are_ig
     migrate::run(&mut connection, &config.db.schema)
         .await
         .unwrap();
-    sqlx::raw_sql("INSERT INTO payment.flyway_schema_history (installed_rank, version, description, type, script, checksum, installed_by, execution_time, success) VALUES (5, '5', 'future', 'SQL', 'V5__future.sql', 1, 'x', 0, true)")
+    sqlx::raw_sql("INSERT INTO payment.flyway_schema_history (installed_rank, version, description, type, script, checksum, installed_by, execution_time, success) VALUES (6, '6', 'future', 'SQL', 'V6__future.sql', 1, 'x', 0, true)")
         .execute(&pool)
         .await
         .unwrap();

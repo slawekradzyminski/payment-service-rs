@@ -8,13 +8,6 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-/// How the service receives the backend's commerce events (`EVENTS_TRANSPORT`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Transport {
-    Feed,
-    Broker,
-}
-
 /// `Debug` of the config structs prints `***` for every secret (passwords, service token,
 /// webhook secret), so a logged or panicking config never leaks them.
 const REDACTED: &str = "***";
@@ -48,30 +41,6 @@ impl std::fmt::Debug for DbConfig {
 }
 
 #[derive(Clone)]
-pub struct BrokerConfig {
-    pub host: String,
-    pub port: u16,
-    pub user: String,
-    pub password: String,
-    /// Multicast address; this service reads `<address>::<address>.payment-service`.
-    pub address: String,
-    pub concurrency: usize,
-}
-
-impl std::fmt::Debug for BrokerConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BrokerConfig")
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("user", &self.user)
-            .field("password", &REDACTED)
-            .field("address", &self.address)
-            .field("concurrency", &self.concurrency)
-            .finish()
-    }
-}
-
-#[derive(Clone)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "one flag per independent runtime switch"
@@ -91,9 +60,7 @@ pub struct Config {
     pub notifications_retry_enabled: bool,
     pub notifications_retry_interval: Duration,
     pub events_enabled: bool,
-    pub transport: Transport,
     pub poll_interval: Duration,
-    pub broker: BrokerConfig,
     pub jwks_refresh_interval: Duration,
     pub expose_health: bool,
     pub expose_prometheus: bool,
@@ -128,9 +95,7 @@ impl std::fmt::Debug for Config {
                 &self.notifications_retry_interval,
             )
             .field("events_enabled", &self.events_enabled)
-            .field("transport", &self.transport)
             .field("poll_interval", &self.poll_interval)
-            .field("broker", &self.broker)
             .field("jwks_refresh_interval", &self.jwks_refresh_interval)
             .field("expose_health", &self.expose_health)
             .field("expose_prometheus", &self.expose_prometheus)
@@ -244,36 +209,6 @@ impl Config {
             })
         };
 
-        let transport = match get("EVENTS_TRANSPORT")
-            .unwrap_or("feed")
-            .trim()
-            .to_lowercase()
-            .as_str()
-        {
-            "feed" => Transport::Feed,
-            "broker" => Transport::Broker,
-            other => {
-                return Err(ConfigError::Invalid {
-                    name: "EVENTS_TRANSPORT",
-                    value: other.to_owned(),
-                    reason: "payment.events.transport must be 'feed' or 'broker'".to_owned(),
-                });
-            }
-        };
-
-        let broker_url = get("SPRING_ARTEMIS_BROKER_URL").unwrap_or("tcp://activemq:61616");
-        let (broker_host, broker_port) =
-            parse_broker_url(broker_url).ok_or_else(|| ConfigError::Invalid {
-                name: "SPRING_ARTEMIS_BROKER_URL",
-                value: broker_url.to_owned(),
-                reason: "expected tcp://host:port".to_owned(),
-            })?;
-        let concurrency = number(
-            get("EVENTS_BROKER_CONCURRENCY"),
-            "EVENTS_BROKER_CONCURRENCY",
-            1,
-        )?;
-
         let exposure =
             get("MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE").unwrap_or("health,prometheus");
         let endpoints: Vec<&str> = exposure.split(',').map(str::trim).collect();
@@ -326,18 +261,7 @@ impl Config {
                 Duration::from_secs(30),
             )?,
             events_enabled: flag("PAYMENT_EVENTS_ENABLED", true)?,
-            transport,
             poll_interval: duration("PAYMENT_EVENTS_POLL_INTERVAL", Duration::from_secs(5))?,
-            broker: BrokerConfig {
-                host: broker_host,
-                port: broker_port,
-                user: get("SPRING_ARTEMIS_USER").unwrap_or("admin").to_owned(),
-                password: get("SPRING_ARTEMIS_PASSWORD").unwrap_or("admin").to_owned(),
-                address: get("EVENTS_BROKER_ADDRESS")
-                    .unwrap_or("awesome.commerce.events")
-                    .to_owned(),
-                concurrency,
-            },
             jwks_refresh_interval: duration("JWT_JWKS_REFRESH_INTERVAL", Duration::from_secs(10))?,
             expose_health: exposes("health"),
             expose_prometheus: exposes("prometheus"),
@@ -412,16 +336,6 @@ pub fn parse_jdbc_url(url: &str) -> Result<JdbcUrl, String> {
         },
         schema,
     })
-}
-
-/// Host and port of an Artemis URL (`tcp://host:port[?params]`). The AMQP acceptor shares the port.
-#[must_use]
-pub fn parse_broker_url(url: &str) -> Option<(String, u16)> {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let rest = rest.split(['?', '/', ',']).next()?;
-    let rest = rest.trim_start_matches('(');
-    let (host, port) = rest.rsplit_once(':')?;
-    Some((host.to_owned(), port.parse().ok()?))
 }
 
 /// Duration formats: ISO-8601 (`PT10S`, `PT1M30S`, `P1D`) or a number with an
@@ -513,18 +427,12 @@ mod tests {
     fn debug_output_redacts_every_secret() {
         let config = Config::from_map(&env(&[
             ("SPRING_DATASOURCE_PASSWORD", "db-secret-1"),
-            ("SPRING_ARTEMIS_PASSWORD", "broker-secret-2"),
             ("PAYMENT_SERVICE_TOKEN", "service-secret-3"),
             ("PAYMENT_WEBHOOK_SECRET", "webhook-secret-4"),
         ]))
         .unwrap();
         let debug = format!("{config:?}");
-        for secret in [
-            "db-secret-1",
-            "broker-secret-2",
-            "service-secret-3",
-            "webhook-secret-4",
-        ] {
+        for secret in ["db-secret-1", "service-secret-3", "webhook-secret-4"] {
             assert!(!debug.contains(secret), "{secret} leaked: {debug}");
         }
         assert!(debug.contains("password: \"***\""), "{debug}");
@@ -562,18 +470,6 @@ mod tests {
     }
 
     #[test]
-    fn broker_urls_keep_host_and_port() {
-        assert_eq!(
-            parse_broker_url("tcp://activemq:61616"),
-            Some(("activemq".into(), 61616))
-        );
-        assert_eq!(
-            parse_broker_url("tcp://toxiproxy:16161?reconnectAttempts=-1"),
-            Some(("toxiproxy".into(), 16161))
-        );
-    }
-
-    #[test]
     fn defaults_match_application_yml() {
         let config = Config::from_map(&env(&[])).unwrap();
         assert_eq!(config.port, 4004);
@@ -582,8 +478,6 @@ mod tests {
         assert_eq!(config.backend_base_url, "http://localhost:4001");
         assert_eq!(config.service_token, "local-payment-token");
         assert_eq!(config.settlement_delay, Duration::from_secs(10));
-        assert_eq!(config.transport, Transport::Feed);
-        assert_eq!(config.broker.address, "awesome.commerce.events");
         assert!(config.expose_prometheus && !config.tracing_enabled && !config.ecs_logs);
     }
 
@@ -598,18 +492,15 @@ mod tests {
             ("SPRING_PROFILES_ACTIVE", "docker"),
             ("PAYMENT_SERVICE_TOKEN", "t"),
             ("PAYMENT_WEBHOOK_SECRET", "s"),
-            ("EVENTS_TRANSPORT", "Broker"),
         ]))
         .unwrap();
         assert_eq!(config.db.host, "postgres");
         assert_eq!(config.backend_base_url, "http://backend:4001");
-        assert_eq!(config.transport, Transport::Broker);
     }
 
     #[test]
-    fn a_blank_webhook_secret_or_unknown_transport_is_refused() {
+    fn a_blank_webhook_secret_is_refused() {
         assert!(Config::from_map(&env(&[("PAYMENT_WEBHOOK_SECRET", " ")])).is_err());
-        assert!(Config::from_map(&env(&[("EVENTS_TRANSPORT", "kafka")])).is_err());
     }
 
     fn invalid(pairs: &[(&str, &str)]) -> &'static str {
@@ -695,20 +586,12 @@ mod tests {
         assert_eq!(invalid(&[("SERVER_PORT", "70000")]), "SERVER_PORT");
         assert_eq!(invalid(&[("SERVER_PORT", "-1")]), "SERVER_PORT");
         assert_eq!(
-            invalid(&[("EVENTS_BROKER_CONCURRENCY", "two")]),
-            "EVENTS_BROKER_CONCURRENCY"
-        );
-        assert_eq!(
             invalid(&[("PAYMENT_SETTLEMENT_DELAY", "soon")]),
             "PAYMENT_SETTLEMENT_DELAY"
         );
         assert_eq!(
             invalid(&[("TRACING_SAMPLING_PROBABILITY", "half")]),
             "TRACING_SAMPLING_PROBABILITY"
-        );
-        assert_eq!(
-            invalid(&[("SPRING_ARTEMIS_BROKER_URL", "tcp://activemq")]),
-            "SPRING_ARTEMIS_BROKER_URL"
         );
         assert_eq!(
             invalid(&[("SPRING_DATASOURCE_URL", "jdbc:postgresql://:5432/db")]),
@@ -718,10 +601,10 @@ mod tests {
 
     #[test]
     fn an_invalid_value_error_quotes_the_value_and_reason() {
-        let error = Config::from_map(&env(&[("EVENTS_TRANSPORT", " Kafka ")])).unwrap_err();
+        let error = Config::from_map(&env(&[("PAYMENT_SETTLEMENT_ENABLED", "maybe")])).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "EVENTS_TRANSPORT has an invalid value 'kafka': payment.events.transport must be 'feed' or 'broker'"
+            "PAYMENT_SETTLEMENT_ENABLED has an invalid value 'maybe': expected true or false"
         );
         assert_eq!(
             ConfigError::Missing("PAYMENT_WEBHOOK_SECRET").to_string(),
@@ -754,8 +637,6 @@ mod tests {
             ("SPRING_DATASOURCE_USERNAME", "app"),
             ("PAYMENT_THREE_DS_TIMEOUT", "PT1M"),
             ("PAYMENT_EVENTS_ENABLED", "false"),
-            ("EVENTS_BROKER_CONCURRENCY", "4"),
-            ("EVENTS_BROKER_ADDRESS", "other.events"),
             ("LOGGING_STRUCTURED_FORMAT_CONSOLE", " ECS "),
             ("TRACING_SAMPLING_PROBABILITY", " 0.25 "),
             ("TRACING_OTLP_ENDPOINT", "http://otel:4318/v1/traces"),
@@ -775,8 +656,6 @@ mod tests {
         assert_eq!(config.db.username, "app");
         assert_eq!(config.three_ds_timeout, Duration::from_mins(1));
         assert!(!config.events_enabled);
-        assert_eq!(config.broker.concurrency, 4);
-        assert_eq!(config.broker.address, "other.events");
         assert!(config.ecs_logs);
         assert!((config.sampling_probability - 0.25).abs() < f64::EPSILON);
         assert_eq!(config.otlp_endpoint, "http://otel:4318/v1/traces");
@@ -822,32 +701,10 @@ mod tests {
     }
 
     #[test]
-    fn broker_url_edge_cases() {
-        assert_eq!(
-            parse_broker_url("(tcp://a:61616,tcp://b:61617)?ha=true"),
-            Some(("a".into(), 61616))
-        );
-        assert_eq!(parse_broker_url("a:1"), Some(("a".into(), 1)));
-        assert_eq!(parse_broker_url("tcp://a:1/path"), Some(("a".into(), 1)));
-        assert_eq!(parse_broker_url("tcp://a"), None);
-        assert_eq!(parse_broker_url("tcp://a:x"), None);
-        assert_eq!(parse_broker_url("tcp://a:99999"), None);
-    }
-
-    #[test]
     fn debug_output_of_the_nested_configs_redacts_their_passwords() {
-        let config = Config::from_map(&env(&[
-            ("SPRING_DATASOURCE_PASSWORD", "db-pass"),
-            ("SPRING_ARTEMIS_PASSWORD", "mq-pass"),
-        ]))
-        .unwrap();
+        let config = Config::from_map(&env(&[("SPRING_DATASOURCE_PASSWORD", "db-pass")])).unwrap();
         let db = format!("{:?}", config.db);
-        let broker = format!("{:?}", config.broker);
         assert!(!db.contains("db-pass") && db.contains("***"), "{db}");
-        assert!(
-            !broker.contains("mq-pass") && broker.contains("***"),
-            "{broker}"
-        );
     }
 
     #[test]

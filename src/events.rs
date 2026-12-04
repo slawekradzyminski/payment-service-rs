@@ -1,15 +1,12 @@
-//! Card refunds from the backend's commerce events, delivered by the event feed
-//! (`GET /internal/v1/events`, [`EventProcessor::poll`]) or by the broker
-//! ([`EventProcessor::process_delivered`], see [`crate::broker`]).
+//! Card refunds from the backend's commerce events, read from the event feed
+//! (`GET /internal/v1/events`, [`EventProcessor::poll`]).
 //!
-//! Feed: each event is handled in one transaction that books the refund, records the event id in
+//! Each event is handled in one transaction that books the refund, records the event id in
 //! `processed_events` and advances the `event_cursors` row, so a crash never loses or repeats an
-//! event. Only a poison event (a malformed payload, an event without an id, or data the database
-//! refuses as an integrity violation) is logged at ERROR and skipped; every other failure stops the poll without moving
-//! the cursor, and the next poll retries it.
-//!
-//! Broker: the same handler in one transaction, deduplicated by event id only; the cursor is not
-//! used, and every failure is returned so the message is redelivered and finally dead-lettered.
+//! event. A poison event (a malformed payload, an event without an id, or data the database
+//! refuses as an integrity violation) is parked: written to `parked_events` with the reason,
+//! recorded as processed and passed. Every other failure stops the poll without moving the
+//! cursor, and the next poll retries it.
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -46,7 +43,7 @@ pub enum EventError {
 }
 
 impl EventError {
-    /// A malformed payload or an integrity violation: skipped by the feed poller.
+    /// A malformed payload or an integrity violation: parked by the feed poller.
     #[must_use]
     pub fn is_poison(&self) -> bool {
         matches!(
@@ -129,7 +126,7 @@ fn truncate_utf16(text: &str, max: usize) -> String {
     out
 }
 
-/// Handles events of both transports.
+/// Reads and handles the event feed.
 pub struct EventProcessor {
     app: Arc<App>,
     /// One poll at a time per instance (the cursor row also serialises instances).
@@ -226,7 +223,7 @@ impl EventProcessor {
                 Ok(()) => true,
                 Err(error) if error.is_poison() => {
                     span.error(&error);
-                    self.skip(event, &error).await
+                    self.park(event, &error).await
                 }
                 Err(EventError::Store(error)) => {
                     tracing::warn!(
@@ -285,12 +282,13 @@ impl EventProcessor {
         Ok(())
     }
 
-    /// Records a failed event as processed (when it has an id to record) and moves past it; the
-    /// failure is only logged.
-    async fn skip(&self, event: &FeedEvent, failure: &EventError) -> bool {
+    /// Writes a poison event to `parked_events` with the reason, records it as processed (when it
+    /// has an id to record) and moves past it. Re-handle a parked event (after a fix) by deleting
+    /// its `processed_events` row and moving the cursor back before its sequence.
+    async fn park(&self, event: &FeedEvent, failure: &EventError) -> bool {
         tracing::error!(
             error = %failure,
-            "Event {} (sequence {}, type {}) failed and is skipped",
+            "Event {} (sequence {}, type {}) cannot be handled and is parked",
             display_id(event),
             event.sequence,
             event.kind.as_deref().unwrap_or("null")
@@ -299,10 +297,15 @@ impl EventProcessor {
             let mut tx = self.app.pool.begin().await?;
             let now = self.app.clock.now();
             let cursor = db::locked_cursor(&mut tx, CONSUMER, now).await?;
-            if let Some(id) = event.id
-                && !db::is_processed(&mut tx, id).await?
-            {
-                db::mark_processed(&mut tx, id, now).await?;
+            let seen = match event.id {
+                Some(id) => db::is_processed(&mut tx, id).await?,
+                None => false,
+            };
+            if !seen {
+                db::park(&mut tx, event, &failure.to_string(), now).await?;
+                if let Some(id) = event.id {
+                    db::mark_processed(&mut tx, id, now).await?;
+                }
             }
             if event.sequence > cursor {
                 db::set_cursor(&mut tx, CONSUMER, event.sequence, now).await?;
@@ -314,7 +317,7 @@ impl EventProcessor {
         match result {
             Ok(()) => true,
             Err(error) => {
-                tracing::error!(error = %error, "Could not record skipped event {}", display_id(event));
+                tracing::error!(error = %error, "Could not park event {}; the next poll retries it", display_id(event));
                 false
             }
         }
@@ -330,67 +333,6 @@ impl EventProcessor {
         }
         tx.commit().await?;
         Ok(())
-    }
-
-    /// Handles one event delivered by the broker in its own transaction: an id already in
-    /// `processed_events` is skipped, anything else goes to its handler and is recorded. Returns
-    /// false for a duplicate (or an unhandled type). Every failure is returned, so the broker
-    /// redelivers the message and finally dead-letters it.
-    ///
-    /// # Errors
-    /// Any handler or database failure.
-    pub async fn process_delivered(&self, event: &FeedEvent) -> Result<bool, EventError> {
-        let (ids, mut span) = self.span(event);
-        correlation::scope(ids, async {
-            let result = self.handle_delivered(event).await;
-            match &result {
-                Ok(true) => tracing::info!(
-                    "Handled event {} ({} #{}) from the broker",
-                    display_id(event),
-                    event.kind.as_deref().unwrap_or("null"),
-                    event.sequence
-                ),
-                Ok(false) => {}
-                Err(error) => {
-                    span.error(error);
-                    tracing::warn!(
-                        "Event {} ({} #{}) failed; the broker will redeliver it: {error}",
-                        display_id(event),
-                        event.kind.as_deref().unwrap_or("null"),
-                        event.sequence
-                    );
-                }
-            }
-            result
-        })
-        .await
-    }
-
-    async fn handle_delivered(&self, event: &FeedEvent) -> Result<bool, EventError> {
-        let id = event
-            .id
-            .ok_or_else(|| EventError::Malformed("Event message has no id or type".to_owned()))?;
-        let mut tx = self.app.pool.begin().await.map_err(StoreError::from)?;
-        if db::is_processed(&mut tx, id).await? {
-            tracing::info!(
-                "Event {id} ({} #{}) was already processed; duplicate delivery acknowledged",
-                event.kind.as_deref().unwrap_or("null"),
-                event.sequence
-            );
-            return Ok(false);
-        }
-        if event.kind.as_deref() != Some(CARD_REFUND_REQUESTED) {
-            tracing::warn!(
-                "Event {id} has unhandled type {}; acknowledged without effect",
-                event.kind.as_deref().unwrap_or("null")
-            );
-            return Ok(false);
-        }
-        let request = refund_request(event)?;
-        refunds::refund(&mut tx, self.app.clock.as_ref(), &request).await?;
-        db::mark_processed(&mut tx, id, self.app.clock.now()).await?;
-        tx.commit().await.map_err(StoreError::from)?;
-        Ok(true)
     }
 }
 
