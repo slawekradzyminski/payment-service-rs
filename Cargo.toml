@@ -1,8 +1,8 @@
 [package]
 name = "payment-service-rs"
-version = "1.3.0"
+version = "1.3.1"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 description = "Simulated card payments, 3-D Secure, signed result notifications and card refunds"
 repository = "https://github.com/slawekradzyminski/payment-service-rs"
 publish = false
