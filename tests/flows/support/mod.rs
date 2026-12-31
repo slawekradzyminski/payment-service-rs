@@ -56,7 +56,7 @@ static DATABASE: OnceLock<Database> = OnceLock::new();
 static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The production PostgreSQL image (awesome-localstack's Compose pin).
-const POSTGRES_IMAGE: &str = "postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55";
+const POSTGRES_IMAGE: &str = "postgres:16.16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa";
 
 /// `TEST_DATABASE_URL` (`postgres://user:password@host:port`), or a PostgreSQL container that a
 /// watcher process removes as soon as this test process exits. Without Docker the tests fail
