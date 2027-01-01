@@ -158,7 +158,7 @@ docker run -d --name "$RUN_ID-db" --network "$NETWORK" \
   -e POSTGRES_DB=payment -e POSTGRES_USER=payment -e POSTGRES_PASSWORD=payment \
   "$POSTGRES_IMAGE" >/dev/null
 for _ in $(seq 1 60); do
-  docker exec "$RUN_ID-db" pg_isready -U payment -d payment >/dev/null 2>&1 && break
+  docker exec "$RUN_ID-db" pg_isready -h 127.0.0.1 -U payment -d payment >/dev/null 2>&1 && break
   sleep 1
 done
 
